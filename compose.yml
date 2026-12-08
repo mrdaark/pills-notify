@@ -19,11 +19,12 @@ services:
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN}
       APP_USER: ${APP_USER:-meds}
       APP_PASSWORD: ${APP_PASSWORD:?set APP_PASSWORD}
-    # Единственный опубликованный порт — upstream локального Nginx.
+    # Единственный опубликованный порт — upstream Nginx.
+    # По умолчанию только loopback; APP_BIND_IP открывает его на конкретном интерфейсе.
     ports:
       - target: 8080
         published: '${APP_PORT:-8080}'
-        host_ip: 127.0.0.1
+        host_ip: ${APP_BIND_IP:-127.0.0.1}
         protocol: tcp
     healthcheck:
       # API доступен только после инициализации; 401 без пароля ожидаем.
