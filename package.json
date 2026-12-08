@@ -1,0 +1,42 @@
+{
+  "name": "medication-pwa",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "build": "vite build && tsc -p tsconfig.server.json",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "start": "node --env-file-if-exists=.env dist/src/server/main.js",
+    "worker": "node --env-file-if-exists=.env dist/src/server/worker.js",
+    "import:draft": "node --env-file-if-exists=.env dist/scripts/import-draft.js",
+    "backup": "node --env-file-if-exists=.env dist/scripts/backup.js"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "better-sqlite3": "^12",
+    "fastify": "^5",
+    "luxon": "^3",
+    "react": "^19",
+    "react-dom": "^19",
+    "web-push": "^3",
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1",
+    "@types/better-sqlite3": "^7",
+    "@types/luxon": "^3",
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/web-push": "^3",
+    "@vitejs/plugin-react": "^5",
+    "typescript": "^5",
+    "vite": "^7",
+    "vitest": "^4"
+  }
+}

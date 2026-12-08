@@ -1,0 +1,28 @@
+x-shared: &shared
+  image: medication-pwa:local
+  build: .
+  init: true
+  restart: unless-stopped
+  volumes: ['medication-state:/app/state']
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+x-env: &common
+  APP_TZ: ${APP_TZ:?set APP_TZ}
+  VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:?set VAPID_PUBLIC_KEY}
+  VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:?set VAPID_PRIVATE_KEY}
+  VAPID_SUBJECT: ${VAPID_SUBJECT:?set VAPID_SUBJECT}
+services:
+  app:
+    <<: *shared
+    environment:
+      <<: *common
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN}
+      APP_USER: ${APP_USER:-meds}
+      APP_PASSWORD: ${APP_PASSWORD:?set APP_PASSWORD}
+    ports: ['127.0.0.1:${APP_PORT:-8080}:8080']
+  worker:
+    <<: *shared
+    environment: *common
+    command: [node, dist/src/server/worker.js]
+volumes:
+  medication-state: {}

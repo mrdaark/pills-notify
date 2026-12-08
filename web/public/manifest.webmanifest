@@ -1,0 +1,9 @@
+{
+  "id": "/", "name": "График приёма", "short_name": "График", "lang": "ru",
+  "description": "Личное расписание и отметки приёма", "start_url": "/", "scope": "/", "display": "standalone",
+  "theme_color": "#f2f6f1", "background_color": "#f2f6f1",
+  "icons": [
+    {"src":"/icons/icon-192.png","type":"image/png","sizes":"192x192","purpose":"any"},
+    {"src":"/icons/icon-512.png","type":"image/png","sizes":"512x512","purpose":"any maskable"}
+  ]
+}

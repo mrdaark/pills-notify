@@ -1,0 +1,12 @@
+.git
+node_modules
+dist
+web/dist
+state
+.env
+*.md
+*.sqlite*
+*.db*
+*.backup
+playwright-report
+test-results

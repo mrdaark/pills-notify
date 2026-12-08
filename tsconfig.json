@@ -1,0 +1,4 @@
+{
+ "compilerOptions": {"target":"ES2023","module":"NodeNext","moduleResolution":"NodeNext","jsx":"react-jsx","strict":true,"esModuleInterop":true,"skipLibCheck":true,"types":["node","vite/client"],"lib":["ES2023","DOM","DOM.Iterable"],"noEmit":true},
+ "include":["src/**/*.ts","scripts/**/*.ts","web/src/**/*.ts","web/src/**/*.tsx","tests/**/*.ts","*.config.ts"]
+}
