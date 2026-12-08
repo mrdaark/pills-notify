@@ -9,15 +9,10 @@ export function App(){
  const [hash,setHash]=useState(readHash);
  const [raw,params]=hash.split('?');
  const route=['/today','/courses','/history','/notifications'].includes(raw)?raw:'/today';
- const query=useQuery<Info>('/info');
+ const query=useQuery<Info>('/info',true);
  useEffect(()=>{
    const change=()=>setHash(readHash());window.addEventListener('hashchange',change);
    return ()=>window.removeEventListener('hashchange',change);
- },[]);
- useEffect(()=>{
-  const refresh=()=>query.reload();
-  const interval=window.setInterval(refresh,60_000);window.addEventListener('focus',refresh);
-  return ()=>{window.clearInterval(interval);window.removeEventListener('focus',refresh);};
  },[]);
  const items=[['/today','Сегодня'],['/courses','Курсы'],['/history','История'],['/notifications','Уведомления']];
  const d=new URLSearchParams(params).get('date');

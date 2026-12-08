@@ -9,14 +9,14 @@ const BEFORE_HISTORY=-8_000_000_000_000_000;
 type Row={id:string;spec:string;revision:number};
 type Version={course_id:string;revision:number;effective:number;eligible_from:number;spec:string};
 export type Mark='taken'|'skipped';
-export type Event=Occurrence & {version:number;eligibleFrom:number;mark:Mark|null;markedAt:number|null};
-export type MarkVersion=Pick<Event,'version'|'markedAt'>;
+export type Event=Occurrence & {version:number;eligibleFrom:number;mark:Mark|null;markedAt:number|null;markRevision:number};
+export type MarkVersion=Pick<Event,'version'|'markRevision'>;
 export type Course={id:string;spec:Spec;revision:number;active:boolean;lastDate:string|null;hasFutureRevision:boolean};
 export type Revision={spec:unknown;activate:boolean;effective:'today'|'tomorrow';revision:number};
 export class Conflict extends Error {}
 export class NotFound extends Error {}
 const compare=(a:Event,b:Event)=>a.at-b.at||a.name.localeCompare(b.name,'ru')||a.id.localeCompare(b.id);
-const clone=(o:Occurrence,v:Version):Event=>({...o,version:v.revision,eligibleFrom:v.eligible_from,mark:null,markedAt:null});
+const clone=(o:Occurrence,v:Version):Event=>({...o,version:v.revision,eligibleFrom:v.eligible_from,mark:null,markedAt:null,markRevision:0});
 
 export class Store {
  readonly raw:Database.Database;
@@ -31,10 +31,12 @@ export class Store {
     this.raw.pragma('foreign_keys = ON');
     this.raw.transaction(()=>{
       const version=this.raw.pragma('user_version',{simple:true});
-      if(version===0){
-       this.raw.exec(readFileSync(resolve('migrations/001_initial.sql'), 'utf8'));
-       this.raw.pragma('user_version = 1');
-      } else if(version!==1) throw new Error('Unsupported database schema');
+      const migrations=['001_initial.sql','002_mark_revisions.sql','003_push_diagnostics.sql','004_review_imported_drafts.sql'];
+      if(typeof version!=='number'||version<0||version>migrations.length)throw new Error('Unsupported database schema');
+      for(let i=version;i<migrations.length;i++){
+       this.raw.exec(readFileSync(resolve('migrations',migrations[i]),'utf8'));
+       this.raw.pragma(`user_version = ${i+1}`);
+      }
       this.raw.prepare('INSERT OR IGNORE INTO settings VALUES (?,?)').run('zone',zone);
     }).immediate();
     const persisted=this.raw.prepare("SELECT value FROM settings WHERE key='zone'").pluck().get();
@@ -79,6 +81,11 @@ export class Store {
     // Existing snapshots may predate the version field; keep their original dose and time.
     const version=e.version??byId.get(e.id)?.version??0;
     byId.set(e.id,{...e,version,mark:m.status,markedAt:m.marked_at});
+   }
+   const revisions=this.raw.prepare('SELECT event_id,revision FROM mark_revisions WHERE date=? AND course_id=?').all(d,versions[0].course_id) as {event_id:string;revision:number}[];
+   for(const r of revisions){
+    const e=byId.get(r.event_id);
+    if(e)e.markRevision=r.revision;
    }
   }
   return [...byId.values()].sort(compare);
@@ -132,13 +139,16 @@ export class Store {
    const d=id.split(':')[1];
    if(!date.safeParse(d).success)throw new NotFound('Приём не найден.');
    const current=this.day(d).find(e=>e.id===id);
-   if(!current || expected&&(current.version!==expected.version||current.markedAt!==expected.markedAt&&current.mark!==status))
+   if(!current || expected&&(current.version!==expected.version||current.markRevision!==expected.markRevision))
     throw new Conflict('Приём или отметка изменились. Проверь обновлённое расписание.');
    if(current.mark===status)return current;
+   const markRevision=current.markRevision+1;
+   this.raw.prepare(`INSERT INTO mark_revisions VALUES (?,?,?,?)
+       ON CONFLICT(event_id) DO UPDATE SET revision=excluded.revision`).run(id,d,current.courseId,markRevision);
    if(status===null){this.raw.prepare('DELETE FROM marks WHERE id=?').run(id);return this.day(d).find(e=>e.id===id)??null;}
    this.raw.prepare(`INSERT INTO marks VALUES (?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET status=excluded.status,marked_at=excluded.marked_at`).run(id,d,current.courseId,status,now,JSON.stringify(current));
-   return {...current,mark:status,markedAt:now};
+   return {...current,mark:status,markedAt:now,markRevision};
   }).immediate();
  }
  putSubscription(s:PushSubscription,now=Date.now()):void {

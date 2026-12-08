@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {api,message,type Info} from '../api.js';
+import {api,message,useQuery,type Info} from '../api.js';
 const supported='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window&&window.isSecureContext;
 function keyBytes(key:string){const s=key.replace(/-/g,'+').replace(/_/g,'/');const str=atob(s.padEnd(Math.ceil(s.length/4)*4,'='));return Uint8Array.from(str,c=>c.charCodeAt(0));}
 async function worker(){
@@ -9,6 +9,7 @@ async function worker(){
 }
 export function Notifications({info}:{info:Info}){
  const [sub,setSub]=useState<PushSubscription|null>(null),[enabled,setEnabled]=useState(false),[permission,setPermission]=useState<NotificationPermission>(supported?Notification.permission:'denied');
+ const diagnostics=useQuery<{workerLastSeen:string|null;lastSuccessfulPush:string|null;pendingJobs:number;failedJobs24h:number;activeSubscriptions:number}>('/push/diagnostics',true);
  const [pending,setPending]=useState(false),[error,setError]=useState(''),[feedback,setFeedback]=useState('');
  useEffect(()=>{
   if(!supported)return;
@@ -58,5 +59,15 @@ export function Notifications({info}:{info:Info}){
    {error&&<p role="alert" className="notice error">{error}</p>}{feedback&&<p role="status" className="notice">{feedback}</p>}
    <p className="muted">Названия препаратов и дозы не показываются в уведомлении. Доставка зависит от интернета, настроек браузера и Android.</p>
    <p className="muted">Для установки открой меню Chrome и выбери «Установить приложение» или «Добавить на главный экран».</p>
+  </section>
+  <section className="panel stack" aria-label="Диагностика доставки">
+   <h2>Диагностика доставки</h2>
+   {diagnostics.error&&<p role="alert" className="notice error">Диагностика не обновилась. <button onClick={diagnostics.reload}>Повторить</button></p>}
+   {diagnostics.data&&<>
+    <p>Последняя проверка воркера: {diagnostics.data.workerLastSeen?new Date(diagnostics.data.workerLastSeen).toLocaleString('ru-RU'):'нет данных'}</p>
+    <p>Последний запланированный пуш, принятый сервисом доставки: {diagnostics.data.lastSuccessfulPush?new Date(diagnostics.data.lastSuccessfulPush).toLocaleString('ru-RU'):'нет данных'}</p>
+    <p>В очереди: {diagnostics.data.pendingJobs} · Не доставлено сервису за 24 ч: {diagnostics.data.failedJobs24h} · Подписок на сервере: {diagnostics.data.activeSubscriptions}</p>
+    <p className="muted small">Принятие сервисом не подтверждает показ уведомления на телефоне.</p>
+   </>}
   </section></>;
 }

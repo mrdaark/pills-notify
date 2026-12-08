@@ -39,5 +39,11 @@ services:
       app:
         condition: service_healthy
     command: [node, dist/src/server/worker.js]
+    healthcheck:
+      test: [CMD, node, dist/src/server/worker-health.js]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+      start_period: 15s
 volumes:
   medication-state: {}

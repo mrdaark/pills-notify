@@ -7,6 +7,7 @@ import {date,localDate,ScheduleError} from '../schedule.js';
 import {Conflict,NotFound,Store,type Revision} from './store.js';
 import {isGone,type Sender} from './queue.js';
 import {endpoint,pushSchema} from './push.js';
+import {pushDiagnostics} from './diagnostics.js';
 
 type Options={origin:string;user:string;password:string;publicKey:string;send?:Sender;staticRoot?:string;now?:()=>number};
 const digest=(token:string)=>createHash('sha256').update(token).digest();
@@ -61,9 +62,13 @@ export function app(store:Store,o:Options){
   });
  });
  server.put('/api/intake/:id',async req=>{
-  const {status,...expected}=z.object({status:z.enum(['taken','skipped']).nullable(),version:z.number().int().nonnegative(),markedAt:z.number().int().nullable()}).parse(req.body);
+  const payload=req.body;
+  if(payload&&typeof payload==='object'&&'markedAt' in payload&&!('markRevision' in payload))
+   throw new Conflict('Интерфейс обновился. Перезагрузи страницу перед отметкой.');
+  const {status,...expected}=z.object({status:z.enum(['taken','skipped']).nullable(),version:z.number().int().nonnegative(),markRevision:z.number().int().nonnegative()}).parse(req.body);
   return store.mark(param(req.params),status,clock(),expected);
  });
+ server.get('/api/push/diagnostics',async()=>pushDiagnostics(store.raw,clock()));
  server.post('/api/push/subscriptions',async(req,reply)=>{
   const s=pushSchema.parse(req.body);
   if(!o.send)return reply.code(503).send({error:'Сервер Web Push пока не настроен.'});

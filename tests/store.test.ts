@@ -2,7 +2,7 @@ import { afterEach, expect, it } from 'vitest';
 import { Store } from '../src/server/store.js';
 import { checkedSpec } from '../src/schedule.js';
 const db = new Store(':memory:','Europe/Moscow');
-afterEach(()=>db.raw.exec('DELETE FROM deliveries; DELETE FROM jobs; DELETE FROM subscriptions; DELETE FROM marks; DELETE FROM versions; DELETE FROM courses;'));
+afterEach(()=>db.raw.exec('DELETE FROM deliveries; DELETE FROM jobs; DELETE FROM subscriptions; DELETE FROM marks; DELETE FROM mark_revisions; DELETE FROM versions; DELETE FROM courses;'));
 const ts=(t:string)=>Date.parse(t+'+03:00');
 const active=(start='2027-01-01',time='08:00')=>checkedSpec({name:'Демо',start,length:{kind:'days',count:10},slots:[{id:'a',dose:'A',time}],approved:false},true);
 it('initially stores drafts as inactive and activation backfills without implying a mark',()=>{

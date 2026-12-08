@@ -76,7 +76,7 @@ export function occurrences(courseId:string,s:Spec,d:string,zone:string):Occurre
   if(!phaseStart)return [];
   const day=civil(d); const number=day.diff(civil(phaseStart),'days').days+1;
   return s.slots.flatMap(slot=>{
-    if(number<(slot.fromDay??1)||number>(slot.throughDay??1500))return [];
+    if(number<(slot.fromDay??1)||number>(slot.throughDay??Infinity))return [];
     const at=localInstant(d,slot.time,zone);
     if(at===null)return [];
     return [{id:`${courseId}:${d}:${slot.id}`,courseId,slotId:slot.id,name:s.name,date:d,time:slot.time,dose:day.day%2===1&&slot.oddDose?slot.oddDose:slot.dose,at,injection:s.injection}];

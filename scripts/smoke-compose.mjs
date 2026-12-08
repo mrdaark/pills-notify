@@ -27,7 +27,7 @@ async function ready(){
 }
 try {
  compose('config','--quiet');
- compose('up','--no-build','-d');
+ compose('up','--no-build','-d','--wait','--wait-timeout','60');
  assert.equal((await ready()).publicKey,publicKey);
  assert.equal((await fetch(origin+'/api/courses')).status,401);
  const m=await get('/manifest.webmanifest');assert.equal((await m.json()).display,'standalone');
@@ -38,6 +38,10 @@ try {
  compose('restart','app');await ready();
  const saved=await (await get('/api/courses')).json();assert.deepEqual(saved.map(c=>c.id),[draft.id]);
  assert.match(compose('logs','worker'),/Push worker ready/);
+ assert.equal(JSON.parse(compose('ps','worker','--format','json')).Health,'healthy');
+ const diagnostics=await (await get('/api/push/diagnostics')).json();
+ assert.match(diagnostics.workerLastSeen,/Z$/);
+ assert.equal(diagnostics.lastSuccessfulPush,null);
  const state=compose('ps','--status','running','--services').trim().split(/\s+/).sort();assert.deepEqual(state,['app','worker']);
  console.log('Compose smoke passed: private API, PWA assets, worker, and SQLite persistence.');
 } finally {compose('down','-v','--remove-orphans');}

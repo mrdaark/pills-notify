@@ -20,5 +20,5 @@ it('imports alternate doses and an untimed cyclic draft without product-specific
  const {entries,rows}=parseDraft(plan);
  expect(rows).toBe(1);
  expect(entries[0].spec).toMatchObject({approvalRequired:true,approved:false,slots:[{dose:'Тест A по чётному числу; только после подтверждения',oddDose:'Тест B по нечётному числу; только после подтверждения'}]});
- expect(entries[1].spec).toMatchObject({start:'',approvalRequired:true,approved:false,length:{kind:'cycles',starts:['','','']},slots:[{time:'',dose:'Тестовая запись утром'}]});
+ expect(entries[1].spec).toMatchObject({start:'',approvalRequired:true,approved:false,length:{kind:'cycles',starts:['','','']},slots:[{time:'',dose:'Тестовая запись утром, ежедневно 3 недели каждого месяца.'}]});
 });

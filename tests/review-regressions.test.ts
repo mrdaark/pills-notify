@@ -23,12 +23,12 @@ it('rejects a stale mark and undo after a changed occurrence or newer mark',asyn
   const old=db.day(date)[0];
   db.revise(c.id,{spec:spec('09:00','B'),activate:true,effective:'today',revision:1},at('07:52'));
   const url=`/api/intake/${encodeURIComponent(old.id)}`;
-  const stale=await server.inject({method:'PUT',url,headers,payload:{status:'taken',version:1,markedAt:null}});
+  const stale=await server.inject({method:'PUT',url,headers,payload:{status:'taken',version:1,markRevision:0}});
   expect(stale.statusCode).toBe(409);
   expect(db.day(date)[0]).toMatchObject({dose:'B',mark:null});
-  const valid=await server.inject({method:'PUT',url,headers,payload:{status:'taken',version:2,markedAt:null}});
+  const valid=await server.inject({method:'PUT',url,headers,payload:{status:'taken',version:2,markRevision:0}});
   expect(valid.statusCode).toBe(200);
-  const staleUndo=await server.inject({method:'PUT',url,headers,payload:{status:null,version:2,markedAt:null}});
+  const staleUndo=await server.inject({method:'PUT',url,headers,payload:{status:null,version:2,markRevision:0}});
   expect(staleUndo.statusCode).toBe(409);
   expect(db.day(date)[0].mark).toBe('taken');
  }finally{await server.close();db.raw.close();}
