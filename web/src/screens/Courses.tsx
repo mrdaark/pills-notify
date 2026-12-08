@@ -1,4 +1,5 @@
 import {useState,type FormEvent} from 'react';
+import {FormIcon,formNames} from '../Icons.js';
 import {api,fmt,message,useQuery,type Course,type Event,type Info,type Preview,type Revision,type Spec} from '../api.js';
 
 function blankSlot():Spec['slots'][number]{return {id:crypto.randomUUID(),time:'',dose:''};}
@@ -22,7 +23,7 @@ export function Courses({info}:{info:Info}){
   {courses.data?.length===0&&<div className="panel empty"><h2>Пока нет курсов</h2><p>Добавь курс вручную или импортируй план через команду на сервере.</p></div>}
   <div className="cards">{courses.data?.map(c=>{
    const state=c.active?(c.lastDate&&c.lastDate<info.today?'Завершён':'Активен'):(c.spec.approvalRequired&&!c.spec.approved?'Нужно уточнение':'Черновик');
-   return <article className="panel course" key={c.id}><div><p className="badge">{state}{c.hasFutureRevision?' · есть будущая правка':''}</p><h2>{c.spec.name}</h2><p className="muted small">{c.spec.start?`Старт: ${fmt(c.spec.start)}`:'Дата старта не задана'}</p></div>
+   return <article className="panel course" key={c.id}><div className="course-copy"><FormIcon form={c.spec.form}/><div><p className="badge">{state}{c.hasFutureRevision?' · есть будущая правка':''}</p><h2>{c.spec.name}</h2><p className="muted small">{c.spec.start?`Старт: ${fmt(c.spec.start)}`:'Дата старта не задана'}</p></div></div>
     <a className="button" href="#course-editor" onClick={e=>{e.preventDefault();setSelected(c);requestAnimationFrame(()=>document.getElementById('course-editor')?.scrollIntoView({block:'start'}));}}>Редактировать</a></article>;
   })}</div>
  </>;
@@ -47,6 +48,9 @@ function Editor({course,info,close,saved}:{course:Course;info:Info;close:()=>voi
   <div className="split"><div><p className="kicker">Редактор</p><h2>{course.spec.name}</h2></div><button type="button" onClick={close}>Закрыть</button></div>
   {spec.note&&<p className="notice preserve">{spec.note}</p>}
   <label>Название<input value={spec.name} maxLength={120} required onChange={e=>update({name:e.target.value})}/></label>
+  <fieldset className="form-picker"><legend>Форма препарата</legend><div className="form-choices">
+   {(['tablet','capsule','injection'] as const).map(form=><button type="button" key={form} aria-pressed={spec.form===form} onClick={()=>{const next=spec.form===form?'unknown':form;update({form:next,injection:next==='injection'});}}><FormIcon form={form} decorative/>{formNames[form]}</button>)}
+  </div></fieldset>
   <div className="grid">
    <label>Тип курса<select value={spec.length.kind} onChange={e=>update({length:mode(e.target.value as Spec['length']['kind'])})}>
     <option value="days">Дни</option><option value="months">Календарные месяцы</option><option value="end">До даты включительно</option><option value="cycles">Три цикла по 21 дню</option>
@@ -84,5 +88,5 @@ function Editor({course,info,close,saved}:{course:Course;info:Info;close:()=>voi
 }
 
 function PreviewList({title,events}:{title:string;events:Event[]}){
- return <div><h4>{title}</h4>{events.length===0?<p className="muted">Нет приёмов</p>:<ul className="preview">{events.map(e=><li key={e.id}><b>{e.date} · {e.time}</b><br/>{e.dose}</li>)}</ul>}</div>;
+ return <div><h4>{title}</h4>{events.length===0?<p className="muted">Нет приёмов</p>:<ul className="preview">{events.map(e=><li key={e.id}><div className="preview-line"><FormIcon form={e.form}/><b>{e.date} · {e.time}</b></div>{e.dose}</li>)}</ul>}</div>;
 }

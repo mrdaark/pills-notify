@@ -30,8 +30,12 @@ try {
  compose('up','--no-build','-d','--wait','--wait-timeout','60');
  assert.equal((await ready()).publicKey,publicKey);
  assert.equal((await fetch(origin+'/api/courses')).status,401);
- const m=await get('/manifest.webmanifest');assert.equal((await m.json()).display,'standalone');
- assert.equal((await get('/icons/icon-192.png')).headers.get('content-type'),'image/png');
+ const m=await get('/manifest.webmanifest');
+ const manifest=await m.json();assert.equal(manifest.display,'standalone');assert.equal(manifest.name,'Таблеточки');
+ for (const {src} of manifest.icons){
+  const icon=await get(src);assert.equal(icon.status,200);assert.equal(icon.headers.get('content-type'),'image/png');
+ }
+ assert.equal((await get('/icons/capsule.svg')).headers.get('content-type'),'image/svg+xml');
  const created=await fetch(origin+'/api/courses',{method:'POST',headers:{authorization:auth,origin,'content-type':'application/json'},body:JSON.stringify({name:'Synthetic smoke test',length:{kind:'days',count:1},slots:[]})});
  assert.equal(created.status,201);
  const draft=await created.json();assert.equal(draft.active,false);

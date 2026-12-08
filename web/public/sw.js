@@ -7,9 +7,9 @@ self.addEventListener('push', event => {
   const date = typeof data.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.date) ? data.date : '';
   const route = `/#/today${date ? `?date=${date}` : ''}`;
   const tag = typeof data.tag === 'string' && /^[a-z0-9:-]{1,60}$/.test(data.tag) ? data.tag : 'intake';
-  event.waitUntil(self.registration.showNotification('График приёма', {
+  event.waitUntil(self.registration.showNotification('Таблеточки', {
     body: data.test === true ? 'Проверка уведомлений.' : 'Открой расписание приёма.',
-    icon: '/icons/icon-192.png', tag, data: {route}
+    icon: '/icons/tabletochki-192.png', tag, data: {route}
   }));
 });
 

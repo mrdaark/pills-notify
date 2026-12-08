@@ -19,7 +19,8 @@ it('rejects a stale no-mark write after mark/undo even when commands have the sa
  const db=new Store(':memory:','Europe/Moscow');
  const spec=long(), c=db.create(spec);
  db.revise(c.id,{spec,activate:true,effective:'today',revision:0},stamp);
- const s=app(db,{origin,user:'test',password,publicKey:'',now:()=>stamp});
+ const markedAt=db.day(start)[0].at+1;
+ const s=app(db,{origin,user:'test',password,publicKey:'',now:()=>markedAt});
  const id=db.day(start)[0].id;
  const headers={origin,authorization:'Basic '+Buffer.from(`test:${password}`).toString('base64')};
  const save=(status:string|null,markRevision:number,markedAt:number|null)=>s.inject({method:'PUT',url:`/api/intake/${encodeURIComponent(id)}`,headers,payload:{status,version:1,markRevision,markedAt}});
@@ -29,7 +30,7 @@ it('rejects a stale no-mark write after mark/undo even when commands have the sa
   expect(old.json().error).toMatch(/перезагрузи/iu);
   expect(db.day(start)[0].mark).toBeNull();
   expect((await save('taken',0,null)).statusCode).toBe(200);
-  expect((await save(null,1,stamp)).statusCode).toBe(200);
+  expect((await save(null,1,markedAt)).statusCode).toBe(200);
   expect((await save('skipped',0,null)).statusCode).toBe(409);
   expect(db.day(start)[0]).toMatchObject({mark:null,markedAt:null,markRevision:2});
   expect((await save('skipped',2,null)).statusCode).toBe(200);

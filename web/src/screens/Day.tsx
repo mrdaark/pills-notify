@@ -1,33 +1,71 @@
-import {useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {api,fmt,message,useQuery,type Event,type Info} from '../api.js';
+import {FormIcon,Icon} from '../Icons.js';
 
 export function Day({date,info,history}:{date:string;info:Info;history:boolean}){
  const day=useQuery<Event[]>(`/day?date=${encodeURIComponent(date)}`,true);
- const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[now,setNow]=useState(Date.now);
+ const [menu,setMenu]=useState<string|null>(null);
+ const focusAfter=useRef<string|null>(null), buttons=useRef(new Map<string,HTMLButtonElement>());
  const disabled=busy||day.loading||day.offline||Boolean(day.error);
+ const rows=day.data??[];
  const groups=new Map<string,Event[]>();
- for(const row of day.data??[])groups.set(row.time,[...(groups.get(row.time)??[]),row]);
- const marked=day.data?.filter(e=>e.mark!==null).length??0;
+ for(const row of rows){const group=groups.get(row.time);if(group)group.push(row);else groups.set(row.time,[row]);}
+ const taken=rows.filter(e=>e.mark==='taken').length, skipped=rows.filter(e=>e.mark==='skipped').length;
+ const nextAt=rows.find(e=>e.mark===null&&e.at>=now)?.at;
+ useEffect(()=>{
+  const sync=()=>setNow(Date.now());
+  const timeout=window.setTimeout(sync,Math.max(1,Math.min(60_000,(nextAt??Infinity)-Date.now()+1)));
+  window.addEventListener('focus',sync);document.addEventListener('visibilitychange',sync);
+  return ()=>{window.clearTimeout(timeout);window.removeEventListener('focus',sync);document.removeEventListener('visibilitychange',sync);};
+ },[now,nextAt]);
+ useEffect(()=>{setMenu(null);focusAfter.current=null;},[date]);
+ useEffect(()=>{
+  if(disabled||!focusAfter.current)return;
+  const button=buttons.current.get(focusAfter.current);
+  focusAfter.current=null;
+  if(button&&(document.activeElement===document.body||button.closest('article')?.contains(document.activeElement)))button.focus();
+ },[day.data,disabled]);
  async function mark(row:Event,status:Event['mark']){
-  setBusy(true);setError('');
+  if(disabled||(status==='skipped'&&Date.now()<=row.at))return;
+  focusAfter.current=row.id;setMenu(null);setBusy(true);setError('');
   try {await api(`/intake/${encodeURIComponent(row.id)}`,'PUT',{status,version:row.version,markRevision:row.markRevision});day.reload();}
   catch(e){setError(message(e));day.reload();}finally{setBusy(false);}
  }
+ function go(d:string){location.hash=`#/${history?'history':'today'}?date=${d}`;}
+ const validDate=date.length===10&&!Number.isNaN(Date.parse(date));
+ function step(n:number){const d=new Date(`${date}T00:00:00Z`);d.setUTCDate(d.getUTCDate()+n);go(d.toISOString().slice(0,10));}
+ function mainButton(id:string,node:HTMLButtonElement|null){if(node)buttons.current.set(id,node);else buttons.current.delete(id);}
  return <>
-  <section className="title"><div><p className="kicker">{history?'Журнал':'Расписание'}</p><h1>{history?'История':date===info.today?'Сегодня':'Приёмы'}</h1><p className="muted">{date.length===10&&!Number.isNaN(Date.parse(date))?fmt(date):date}</p></div>
-   <label>Дата<input type="date" value={date} onChange={e=>{if(e.target.value)location.hash=`#/${history?'history':'today'}?date=${e.target.value}`;}}/></label>
+  <section className="title day-title"><div><h1>{history?'История':date===info.today?'Сегодня':'Приёмы'}</h1><p className="muted">{validDate?fmt(date):date}</p></div>
+   <div className="date-tools">
+    <button className="icon-button" type="button" title="Предыдущий день" aria-label="Предыдущий день" disabled={!validDate} onClick={()=>step(-1)}><Icon name="left"/></button>
+    <input type="date" aria-label="Дата" value={date} onChange={e=>{if(e.target.value)go(e.target.value);}}/>
+    <button className="icon-button" type="button" title="Следующий день" aria-label="Следующий день" disabled={!validDate} onClick={()=>step(1)}><Icon name="right"/></button>
+   </div>
   </section>
   {day.offline&&<p role="alert" className="notice error">Нет сети. Показан последний загруженный график; отметки отключены.</p>}
   {day.error&&!day.offline&&<p role="alert" className="notice error">Не удалось обновить график. {day.error} <button onClick={day.reload}>Повторить</button></p>}
-  {day.updatedAt!==null&&<p className="muted small">Обновлено: {new Date(day.updatedAt).toLocaleTimeString('ru-RU')}</p>}
   {error&&<p role="alert" className="notice error">{error}</p>}
   {!day.data&&day.loading&&<p role="status">Загрузка…</p>}
-  {day.data&&<p className="muted" aria-live="polite">{marked} из {day.data.length} с отметкой</p>}
+  {day.data&&<p className="day-stats" aria-live="polite">Принято: <strong>{taken} из {rows.length}</strong>{skipped>0&&<span> · Пропущено: {skipped}</span>}</p>}
+  {rows.length>0&&<div className="segments" aria-hidden="true">{rows.map(e=><span key={e.id} className={e.mark??undefined}/>)}</div>}
   {day.data?.length===0&&<div className="panel empty"><h2>Приёмов нет</h2><p>На эту дату нет активных курсов.</p><a href="#/courses">Открыть курсы</a></div>}
-  {[...groups].map(([time,list])=><section className="slot" key={time}><h2>{time}</h2><div className="cards">{list.map(row=><article key={row.id} className={'panel intake '+(row.mark??'')}>
-    <div><h3>{row.name}</h3><p className="dose">{row.dose}</p></div>
-    {row.mark?<p className="badge">{row.mark==='taken'?(row.injection?'Отмечено: введено':'Отмечено: принято'):'Отмечено: пропущено'}</p>:<p className="muted small">{row.at<Date.now()?'Нет отметки':'По графику'}</p>}
-    <div className="actions">{row.mark?<button disabled={disabled} onClick={()=>void mark(row,null)}>Отменить отметку</button>:<><button className="primary" disabled={disabled} onClick={()=>void mark(row,'taken')}>{row.injection?'Введено':'Принял'}</button><button disabled={disabled} onClick={()=>void mark(row,'skipped')}>Пропустил</button></>}</div>
-  </article>)}</div></section>)}
+  {[...groups].map(([time,list])=><section className="slot" key={time}><h2>{time}</h2><div className="intake-group">{list.map(row=>{
+   const takeLabel=row.injection?'Введено':'Принял';
+   const status=row.mark==='taken'?(row.injection?'Отмечено: введено':'Отмечено: принято'):'Отмечено: пропущено';
+   return <article key={row.id} className="intake-row">
+    <FormIcon form={row.form??(row.injection?'injection':'unknown')}/>
+    <div className="intake-copy"><h3>{row.name}</h3><div className="intake-meta"><span className="dose">{row.dose}</span>{row.mark&&<span className={`intake-status ${row.mark}`}>{status}</span>}</div></div>
+    <div className="intake-actions">{row.mark?<div className="row-menu" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setMenu(null);}} onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();setMenu(null);buttons.current.get(row.id)?.focus();}}}>
+     <button ref={node=>mainButton(row.id,node)} type="button" className="icon-button" aria-label="Действия с отметкой" title="Действия с отметкой" aria-expanded={menu===row.id} disabled={disabled} onClick={()=>setMenu(menu===row.id?null:row.id)}><Icon name="more"/></button>
+     {menu===row.id&&<div className="row-menu-panel"><button type="button" disabled={disabled} onClick={()=>void mark(row,null)}><Icon name="undo" size={18}/>Отменить отметку</button></div>}
+    </div>:<>
+     <button ref={node=>mainButton(row.id,node)} type="button" className="icon-button take" aria-label={takeLabel} title={takeLabel} disabled={disabled} onClick={()=>void mark(row,'taken')}><span><Icon name="check"/></span></button>
+     {now>row.at&&<button type="button" className="icon-button pass" aria-label="Пропустил" title="Пропустил" disabled={disabled} onClick={()=>void mark(row,'skipped')}><span><Icon name="skip"/></span></button>}
+    </>}</div>
+   </article>;
+  })}</div></section>)}
+  {day.updatedAt!==null&&<p className="sync-stamp muted small">Обновлено: {new Date(day.updatedAt).toLocaleTimeString('ru-RU')}</p>}
  </>;
 }

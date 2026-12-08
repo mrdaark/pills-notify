@@ -15,9 +15,16 @@ const length=z.discriminatedUnion('kind',[
  z.object({kind:z.literal('end'),date:date.or(z.literal(''))}),
  z.object({kind:z.literal('cycles'),starts:z.array(date.or(z.literal(''))).max(3)})
 ]);
-export const specSchema=z.object({name:text(120),note:z.string().trim().max(3000).default(''),start:date.or(z.literal('')).default(''),length,slots:z.array(slot).max(16),approvalRequired:z.boolean().default(false),approved:z.boolean().default(false),injection:z.boolean().default(false)});
+const medicineForm=z.enum(['tablet','capsule','injection','unknown']);
+export type MedicineForm=z.infer<typeof medicineForm>;
+// Old schedule versions and mark snapshots carry only the injection flag.
+export function withMedicineForm<T extends {form?:MedicineForm;injection?:boolean}>(value:T){
+ const form=value.form??(value.injection?'injection':'unknown');
+ return {...value,form,injection:form==='injection'};
+}
+export const specSchema=z.object({name:text(120),note:z.string().trim().max(3000).default(''),start:date.or(z.literal('')).default(''),length,slots:z.array(slot).max(16),approvalRequired:z.boolean().default(false),approved:z.boolean().default(false),form:medicineForm.optional(),injection:z.boolean().optional()}).transform(withMedicineForm);
 export type Spec=z.infer<typeof specSchema>;
-export type Occurrence={id:string;courseId:string;slotId:string;name:string;date:string;time:string;dose:string;at:number;injection:boolean};
+export type Occurrence={id:string;courseId:string;slotId:string;name:string;date:string;time:string;dose:string;at:number;form:MedicineForm;injection:boolean};
 export class ScheduleError extends Error {}
 
 const civil=(d:string)=>DateTime.fromISO(d,{zone:'UTC'});
@@ -75,10 +82,11 @@ export function occurrences(courseId:string,s:Spec,d:string,zone:string):Occurre
   const phaseStart=s.length.kind==='cycles'?s.length.starts.find(from=>d>=from&&d<=plusDays(from,20)):s.start;
   if(!phaseStart)return [];
   const day=civil(d); const number=day.diff(civil(phaseStart),'days').days+1;
+  const {form,injection}=withMedicineForm(s);
   return s.slots.flatMap(slot=>{
     if(number<(slot.fromDay??1)||number>(slot.throughDay??Infinity))return [];
     const at=localInstant(d,slot.time,zone);
     if(at===null)return [];
-    return [{id:`${courseId}:${d}:${slot.id}`,courseId,slotId:slot.id,name:s.name,date:d,time:slot.time,dose:day.day%2===1&&slot.oddDose?slot.oddDose:slot.dose,at,injection:s.injection}];
+    return [{id:`${courseId}:${d}:${slot.id}`,courseId,slotId:slot.id,name:s.name,date:d,time:slot.time,dose:day.day%2===1&&slot.oddDose?slot.oddDose:slot.dose,at,form,injection}];
   });
 }

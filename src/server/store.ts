@@ -3,7 +3,7 @@ import {mkdirSync,readFileSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import Database from 'better-sqlite3';
 import type {PushSubscription} from 'web-push';
-import {checkedSpec,date,lastDay,localDate,occurrences,plusDays,ScheduleError,startOfDay,validZone,type Occurrence,type Spec} from '../schedule.js';
+import {checkedSpec,date,lastDay,localDate,occurrences,plusDays,ScheduleError,startOfDay,validZone,withMedicineForm,type Occurrence,type Spec} from '../schedule.js';
 
 const BEFORE_HISTORY=-8_000_000_000_000_000;
 type Row={id:string;spec:string;revision:number};
@@ -52,7 +52,7 @@ export class Store {
   return this.raw.prepare('SELECT * FROM versions WHERE course_id=? ORDER BY effective').all(id) as Version[];
  }
  private project(row:Row,now:number):Course {
-  const versions=this.versions(row.id), spec:Spec=JSON.parse(row.spec);
+  const versions=this.versions(row.id), spec=withMedicineForm(JSON.parse(row.spec) as Spec);
   return {id:row.id,spec,revision:row.revision,active:versions.length>0,lastDate:lastDay(spec),hasFutureRevision:versions.some(x=>x.effective>now)};
  }
  list(now=Date.now()):Course[] {
@@ -80,7 +80,7 @@ export class Store {
     const e:Event=JSON.parse(m.event);
     // Existing snapshots may predate the version field; keep their original dose and time.
     const version=e.version??byId.get(e.id)?.version??0;
-    byId.set(e.id,{...e,version,mark:m.status,markedAt:m.marked_at});
+    byId.set(e.id,{...withMedicineForm(e),version,mark:m.status,markedAt:m.marked_at});
    }
    const revisions=this.raw.prepare('SELECT event_id,revision FROM mark_revisions WHERE date=? AND course_id=?').all(d,versions[0].course_id) as {event_id:string;revision:number}[];
    for(const r of revisions){
@@ -142,6 +142,7 @@ export class Store {
    if(!current || expected&&(current.version!==expected.version||current.markRevision!==expected.markRevision))
     throw new Conflict('Приём или отметка изменились. Проверь обновлённое расписание.');
    if(current.mark===status)return current;
+   if(status==='skipped' && now<=current.at)throw new Conflict('Время приёма ещё не прошло.');
    const markRevision=current.markRevision+1;
    this.raw.prepare(`INSERT INTO mark_revisions VALUES (?,?,?,?)
        ON CONFLICT(event_id) DO UPDATE SET revision=excluded.revision`).run(id,d,current.courseId,markRevision);

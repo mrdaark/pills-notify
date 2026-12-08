@@ -26,6 +26,7 @@ test('refreshes a second tab on focus, visibility, reconnect and the visible pol
   await expect(b.getByText('Отмечено: принято')).toBeVisible();
   await a.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect(a.getByText('Отмечено: принято')).toBeVisible();
+  await b.getByRole('button',{name:'Действия с отметкой'}).click();
   await b.getByRole('button',{name:'Отменить отметку'}).click();
   await expect(b.getByRole('button',{name:'Принял',exact:true})).toBeVisible();
   await a.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));

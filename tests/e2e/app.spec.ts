@@ -30,12 +30,17 @@ test('marks individual events from the same time and persists after reload',asyn
  await expect(a.getByText('Отмечено: принято')).toBeVisible();
  await expect(b.getByRole('button',{name:'Принял',exact:true})).toBeVisible();
  await page.reload();await expect(a.getByText('Отмечено: принято')).toBeVisible();
+ await a.getByRole('button',{name:'Действия с отметкой'}).click();
  await a.getByRole('button',{name:'Отменить отметку'}).click();await expect(a.getByRole('button',{name:'Принял',exact:true})).toBeVisible();
 });
 test('edits an active course through preview and moves only its future slot',async({page})=>{
  await page.goto(address);
  await page.getByRole('link',{name:'Курсы',exact:true}).click();
  await page.getByRole('article').filter({hasText:'Альфа'}).getByRole('link',{name:'Редактировать'}).click();
+ const capsule=page.getByRole('button',{name:'Капсула',exact:true});
+ await capsule.click();await expect(capsule).toHaveAttribute('aria-pressed','true');
+ await capsule.click();await expect(capsule).toHaveAttribute('aria-pressed','false');
+ await capsule.click();
  await page.getByLabel('Время слота 1', {exact:true}).fill('09:00');
  await page.getByLabel('Когда применить').selectOption('today');
  await page.getByRole('button',{name:'Предпросмотр'}).click();
@@ -43,6 +48,7 @@ test('edits an active course through preview and moves only its future slot',asy
  await page.getByRole('button',{name:'Сохранить расписание'}).click();
  await page.getByRole('link',{name:'Сегодня',exact:true}).click();
  await expect(page.getByRole('heading',{name:'09:00'})).toBeVisible();
+ await expect(page.getByRole('article').filter({hasText:'Альфа'}).getByRole('img',{name:'Капсула'})).toBeVisible();
  await expect(page.getByRole('heading',{name:'08:00'})).toBeVisible();
 });
 test('serves the linked manifest, activates the real service worker and never prompts on load',async({page,context})=>{
@@ -58,10 +64,36 @@ test('serves the linked manifest, activates the real service worker and never pr
  const cdp=await context.newCDPSession(page);
  const result=await cdp.send('Page.getAppManifest');
  expect(result.errors).toEqual([]);
- expect(JSON.parse(result.data!).display).toBe('standalone');
+ const manifest=JSON.parse(result.data!);
+ expect(manifest).toMatchObject({name:'Таблеточки',id:'/',display:'standalone',theme_color:'#090f1d'});
+ for(const icon of manifest.icons){
+  const response=await page.request.get(new URL(icon.src,address).href);
+  expect(response.status()).toBe(200);
+  expect(response.headers()['content-type']).toBe('image/png');
+ }
  await page.getByRole('link',{name:'Уведомления',exact:true}).click();
  await expect(page.getByText('Сервер Web Push пока не настроен.')).toBeVisible();
  expect(await page.evaluate(()=>window.permissionRequests)).toBe(0);
+});
+test('shows compact icon controls and reveals skip only after the appointment',async({page})=>{
+ await page.clock.install({time:new Date(`${date}T07:59:55+03:00`)});
+ await page.goto(address);
+ const a=page.getByRole('article').filter({hasText:'Альфа'});
+ const take=a.getByRole('button',{name:'Принял',exact:true});
+ await expect(take).toBeVisible();
+ await expect(take).toHaveText('');
+ await expect(a.getByRole('button',{name:'Пропустил'})).toHaveCount(0);
+ const box=await take.boundingBox();
+ expect(box?.width).toBeGreaterThanOrEqual(44);
+ expect(box?.height).toBeGreaterThanOrEqual(44);
+ await page.clock.fastForward(7_000);
+ await expect(a.getByRole('button',{name:'Пропустил'})).toBeVisible();
+ await take.click();
+ await expect(a.getByText('Отмечено: принято')).toBeVisible();
+ await expect(a.getByRole('button',{name:'Отменить отметку'})).toBeHidden();
+ await a.getByRole('button',{name:'Действия с отметкой'}).click();
+ await a.getByRole('button',{name:'Отменить отметку'}).click();
+ await expect(take).toBeFocused();
 });
 test('focus during a stale GET queues a fresh GET and does not expose stale actions',async({page,context})=>{
  await page.goto(address);
