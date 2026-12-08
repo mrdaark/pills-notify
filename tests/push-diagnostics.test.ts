@@ -52,6 +52,6 @@ it('does not retry after expiry and reports only aggregate diagnostics over the 
   const r=await s.inject({url,headers:{authorization:'Basic '+Buffer.from(`test:${password}`).toString('base64')}});
   expect(r.statusCode).toBe(200);
   expect(r.headers['cache-control']).toBe('no-store');
-  expect(r.json()).toEqual({workerLastSeen:new Date(clock).toISOString(),lastSuccessfulPush:new Date(at('08:00')).toISOString(),pendingJobs:0,failedJobs24h:1,activeSubscriptions:1});
+  expect(r.json()).toEqual({workerLastSeen:new Date(clock).toISOString(),lastSuccessfulPush:new Date(at('08:00')).toISOString(),pendingJobs:0,failedJobs24h:1,missedJobs24h:0,activeSubscriptions:1});
  }finally{await s.close();db.raw.close();}
 });

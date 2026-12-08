@@ -5,7 +5,7 @@ function blankSlot():Spec['slots'][number]{return {id:crypto.randomUUID(),time:'
 const mode=(kind:Spec['length']['kind']):Spec['length']=>kind==='days'?{kind,count:1}:kind==='months'?{kind,count:1}:kind==='cycles'?{kind,starts:['','','']}:{kind,date:''};
 
 export function Courses({info}:{info:Info}){
- const courses=useQuery<Course[]>('/courses');
+ const courses=useQuery<Course[]>('/courses',true);
  const [selected,setSelected]=useState<Course|null>(null),[adding,setAdding]=useState(false),[name,setName]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  async function create(e:FormEvent){
   e.preventDefault();setError('');setBusy(true);

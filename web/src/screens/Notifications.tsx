@@ -9,7 +9,7 @@ async function worker(){
 }
 export function Notifications({info}:{info:Info}){
  const [sub,setSub]=useState<PushSubscription|null>(null),[enabled,setEnabled]=useState(false),[permission,setPermission]=useState<NotificationPermission>(supported?Notification.permission:'denied');
- const diagnostics=useQuery<{workerLastSeen:string|null;lastSuccessfulPush:string|null;pendingJobs:number;failedJobs24h:number;activeSubscriptions:number}>('/push/diagnostics',true);
+ const diagnostics=useQuery<{workerLastSeen:string|null;lastSuccessfulPush:string|null;pendingJobs:number;failedJobs24h:number;missedJobs24h:number;activeSubscriptions:number}>('/push/diagnostics',true);
  const [pending,setPending]=useState(false),[error,setError]=useState(''),[feedback,setFeedback]=useState('');
  useEffect(()=>{
   if(!supported)return;
@@ -66,7 +66,7 @@ export function Notifications({info}:{info:Info}){
    {diagnostics.data&&<>
     <p>Последняя проверка воркера: {diagnostics.data.workerLastSeen?new Date(diagnostics.data.workerLastSeen).toLocaleString('ru-RU'):'нет данных'}</p>
     <p>Последний запланированный пуш, принятый сервисом доставки: {diagnostics.data.lastSuccessfulPush?new Date(diagnostics.data.lastSuccessfulPush).toLocaleString('ru-RU'):'нет данных'}</p>
-    <p>В очереди: {diagnostics.data.pendingJobs} · Не доставлено сервису за 24 ч: {diagnostics.data.failedJobs24h} · Подписок на сервере: {diagnostics.data.activeSubscriptions}</p>
+    <p>В очереди: {diagnostics.data.pendingJobs} · Ошибок очереди за 24 ч: {diagnostics.data.failedJobs24h} · Пропущено за 24 ч вне очереди: {diagnostics.data.missedJobs24h} · Подписок на сервере: {diagnostics.data.activeSubscriptions}</p>
     <p className="muted small">Принятие сервисом не подтверждает показ уведомления на телефоне.</p>
    </>}
   </section></>;

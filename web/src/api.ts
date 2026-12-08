@@ -18,7 +18,9 @@ export function useQuery<T>(path: string, live = false) {
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(() => !navigator.onLine);
   const inflight = useRef<AbortController | null>(null);
+  const refreshPending = useRef(false);
   const reload = useCallback(() => {
+    refreshPending.current = false;
     setLoading(true);
     next(n => n + 1);
   }, []);
@@ -30,46 +32,57 @@ export function useQuery<T>(path: string, live = false) {
       if (inflight.current !== abort) return;
       inflight.current = null;
       abort.abort();
-      setError('Сервер не ответил вовремя.');
-      setLoading(false);
+      if (refreshPending.current) reload();
+      else {
+        setError('Сервер не ответил вовремя.');
+        setLoading(false);
+      }
     }, 45_000);
     setError('');
     setLoading(true);
     void api<T>(path, 'GET', undefined, abort.signal)
       .then(value => {
-        if (!abort.signal.aborted) setResult({ path, value, updatedAt: Date.now() });
+        if (!abort.signal.aborted && !refreshPending.current) setResult({ path, value, updatedAt: Date.now() });
       })
       .catch(e => {
-        if (!abort.signal.aborted) setError(message(e));
+        if (!abort.signal.aborted && !refreshPending.current) setError(message(e));
       })
       .finally(() => {
         window.clearTimeout(timeout);
         if (inflight.current === abort) {
           inflight.current = null;
-          setLoading(false);
+          if (refreshPending.current) reload();
+          else setLoading(false);
         }
       });
     return () => {
       window.clearTimeout(timeout);
       if (inflight.current === abort) inflight.current = null;
+      refreshPending.current = false;
       abort.abort();
     };
-  }, [path, step]);
+  }, [path, step, reload]);
 
   useEffect(() => {
     if (!live) return;
+    const visibleAndOnline = () => document.visibilityState === 'visible' && navigator.onLine;
     function refreshVisible() {
-      if (document.visibilityState === 'visible' && navigator.onLine && !inflight.current) reload();
+      if (!visibleAndOnline()) return;
+      if (inflight.current) refreshPending.current = true;
+      else reload();
     }
     function networkChanged() {
       setOffline(!navigator.onLine);
-      if (document.visibilityState === 'visible' && navigator.onLine) reload();
+      refreshVisible();
     }
     window.addEventListener('focus', refreshVisible);
     window.addEventListener('online', networkChanged);
     window.addEventListener('offline', networkChanged);
     document.addEventListener('visibilitychange', refreshVisible);
-    const interval = window.setInterval(refreshVisible, 30_000);
+    // A scheduled tick is not a newer user observation. Slow responses can still complete.
+    const interval = window.setInterval(() => {
+      if (visibleAndOnline() && !inflight.current) reload();
+    }, 30_000);
     return () => {
       window.removeEventListener('focus', refreshVisible);
       window.removeEventListener('online', networkChanged);

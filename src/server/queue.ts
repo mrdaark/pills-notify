@@ -1,6 +1,6 @@
 import type { PushSubscription } from 'web-push';
 import { localDate, plusDays } from '../schedule.js';
-import { setTimestamp } from './diagnostics.js';
+import { diagnosticsWindow, readTimestamp, setTimestamp } from './diagnostics.js';
 import { Store, type Event } from './store.js';
 
 const WINDOW = 10 * 60_000;
@@ -9,6 +9,7 @@ export type Sender = (subscription: PushSubscription, payload: Payload, ttl: num
 export type DeliveryNotice = { reason: 'expired' | 'removed' | 'failed' | 'retry'; code: number };
 type Report = (info: DeliveryNotice) => void;
 type Job = { endpoint: string; day: string; at: number; state: string; attempts: number; next_at: number };
+type Subscriber = { endpoint: string; created: number };
 
 function status(error: unknown): number {
   if (typeof error !== 'object' || error === null || !('statusCode' in error)) return 0;
@@ -33,18 +34,60 @@ function retryAfter(error: unknown, now: number): number {
 }
 
 const eligible = (e: Event) => e.mark === null && e.eligibleFrom <= e.at;
+const dueAtDeadline = (e: Event) => e.eligibleFrom <= e.at && (e.markedAt === null || e.markedAt > e.at + WINDOW);
+
+// Called inside the planning transaction. The high-water mark and aggregate rows
+// commit together; a restart never replays or double-counts the missed deliveries.
+function countUnqueuedMisses(db: Store, now: number, today: string, subscribers: Subscriber[], events: (day: string) => Event[]) {
+  const previous = readTimestamp(db.raw, 'worker_last_scan') ?? readTimestamp(db.raw, 'worker_last_seen');
+  if (previous !== null && previous < now && subscribers.length) {
+    const from = Math.max(previous, now - diagnosticsWindow);
+    // Edits can withdraw queued work. If the slot is still due at its deadline
+    // and that job was never requeued, it was effectively absent from the queue.
+    const hasJob = db.raw.prepare("SELECT 1 FROM jobs WHERE endpoint=? AND day=? AND at=? AND state <> 'cancelled'");
+    const hasDelivery = db.raw.prepare('SELECT 1 FROM deliveries WHERE endpoint=? AND event_id=?');
+    const add = db.raw.prepare('INSERT INTO push_misses (missed_at) VALUES (?)');
+    for (let day = localDate(from - WINDOW, db.zone); day <= today; day = plusDays(day, 1)) {
+      const grouped = new Map<number, Event[]>();
+      for (const e of events(day)) {
+        if (e.at + WINDOW <= from || e.at + WINDOW > now || !dueAtDeadline(e)) continue;
+        const group = grouped.get(e.at) ?? [];
+        group.push(e);
+        grouped.set(e.at, group);
+      }
+      for (const [at, group] of grouped) {
+        for (const sub of subscribers) {
+          if (sub.created <= at && !hasJob.get(sub.endpoint, day, at)
+              && group.some(e => !hasDelivery.get(sub.endpoint, e.id))) add.run(at + WINDOW);
+        }
+      }
+    }
+  }
+  if (previous === null || now >= previous) setTimestamp(db.raw, 'worker_last_scan', now);
+  db.raw.prepare('DELETE FROM push_misses WHERE missed_at<=?').run(now - diagnosticsWindow);
+}
+
 export async function pump(db: Store, now: number, send: Sender, clock: () => number = () => now, report: Report = () => {}, progress: () => void = () => {}) {
   const today = localDate(now, db.zone);
   const yesterday = plusDays(today, -1);
-  const endpoints = db.raw.prepare('SELECT endpoint, created FROM subscriptions').all() as { endpoint: string; created: number }[];
   const hasDelivery = db.raw.prepare('SELECT 1 FROM deliveries WHERE endpoint=? AND event_id=?');
   const setState = db.raw.prepare('UPDATE jobs SET state=? WHERE endpoint=? AND day=? AND at=?');
   const insertFailure = db.raw.prepare('INSERT INTO push_failures (failed_at) VALUES (?)');
   const dueForJob = (job: Job, events: Event[]) => events.filter(e =>
     e.at === job.at && eligible(e) && !hasDelivery.get(job.endpoint, e.id),
   );
-  const plan = endpoints.length ? [...db.day(yesterday), ...db.day(today)] : [];
   const expiredCount = db.raw.transaction(() => {
+    const endpoints = db.raw.prepare('SELECT endpoint, created FROM subscriptions').all() as Subscriber[];
+    const days = new Map<string, Event[]>();
+    const events = (day: string) => {
+      const cached = days.get(day);
+      if (cached) return cached;
+      const result = db.day(day);
+      days.set(day, result);
+      return result;
+    };
+    countUnqueuedMisses(db, now, today, endpoints, events);
+    const plan = endpoints.length ? [...events(yesterday), ...events(today)] : [];
     const enqueue = db.raw.prepare(`INSERT INTO jobs(endpoint,day,at,state) VALUES (?,?,?,'pending')
       ON CONFLICT(endpoint,day,at) DO UPDATE SET state='pending',
         attempts=CASE WHEN state='done' THEN 0 ELSE attempts END,
@@ -58,20 +101,14 @@ export async function pump(db: Store, now: number, send: Sender, clock: () => nu
     }
     let failed = 0;
     const expired = db.raw.prepare("SELECT * FROM jobs WHERE state='pending' AND at<=? ORDER BY day").all(now - WINDOW) as Job[];
-    let cachedDay = '';
-    let cachedEvents: Event[] = [];
     for (const job of expired) {
-      if (cachedDay !== job.day) {
-        cachedDay = job.day;
-        cachedEvents = db.day(job.day);
-      }
-      const stillDue = dueForJob(job, cachedEvents).length > 0;
+      const stillDue = events(job.day).some(e => e.at === job.at && dueAtDeadline(e) && !hasDelivery.get(job.endpoint, e.id));
       setState.run(stillDue ? 'failed' : 'cancelled', job.endpoint, job.day, job.at);
-      if (stillDue) { insertFailure.run(now); failed++; }
+      if (stillDue) { insertFailure.run(job.at + WINDOW); failed++; }
     }
     db.raw.prepare('DELETE FROM jobs WHERE day<?').run(plusDays(today, -7));
     db.raw.prepare('DELETE FROM deliveries WHERE day<?').run(plusDays(today, -7));
-    db.raw.prepare('DELETE FROM push_failures WHERE failed_at<?').run(now - 86_400_000);
+    db.raw.prepare('DELETE FROM push_failures WHERE failed_at<?').run(now - diagnosticsWindow);
     return failed;
   }).immediate();
   for (let i = 0; i < expiredCount; i++) report({ reason: 'expired', code: 0 });

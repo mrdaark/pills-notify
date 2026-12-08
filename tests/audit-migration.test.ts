@@ -25,9 +25,16 @@ it('upgrades a version 1 database without changing active history and gates lega
    const event={id:`active:${date}:a`,courseId:'active',slotId:'a',name:spec.name,date,time:'08:00',dose:spec.slots[0].dose,at:stamp,injection:false,version:1,eligibleFrom:stamp-1,mark:null,markedAt:null};
    legacy.prepare('INSERT INTO marks VALUES (?,?,?,?,?,?)').run(event.id,date,'active','taken',stamp,JSON.stringify(event));
   }finally{legacy.close();}
+  expect(()=>new Store(file,'Europe/Berlin')).toThrow(/does not match/u);
+  const untouched=new Database(file,{readonly:true});
+  try {
+   expect(untouched.pragma('user_version',{simple:true})).toBe(1);
+   expect(untouched.prepare("SELECT name FROM sqlite_master WHERE name='mark_revisions'").get()).toBeUndefined();
+   expect(untouched.prepare("SELECT revision FROM courses WHERE id='draft'").pluck().get()).toBe(0);
+  } finally {untouched.close();}
   const db=new Store(file,'Europe/Moscow');
   try{
-   expect(db.raw.pragma('user_version',{simple:true})).toBe(4);
+   expect(db.raw.pragma('user_version',{simple:true})).toBe(5);
    const saved=db.day(date)[0];
    expect(saved).toMatchObject({mark:'taken',markRevision:1,dose:'Исходный текст'});
    expect(db.mark(saved.id,null,stamp,{version:1,markRevision:1})).toMatchObject({mark:null,markRevision:2});

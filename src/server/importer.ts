@@ -8,34 +8,135 @@ function section(raw: string, n: number) {
   return raw.split(/^## /mu).find(s => s.startsWith(n + '. ')) ?? '';
 }
 
-function table(raw: string): string[][] {
-  return raw.split(/\r?\n/u)
-    .filter(line => /^\|.*\|\s*$/u.test(line))
-    .slice(2)
-    .map(line => line.trim().slice(1, -1).split('|').map(clean));
+function cells(raw: string) {
+  const line = raw.trim();
+  const parts = [''];
+  let trailingPipe = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    trailingPipe = ch === '|';
+    if (ch === '\\' && (line[i + 1] === '\\' || line[i + 1] === '|')) {
+      parts[parts.length - 1] += line[++i];
+    } else if (trailingPipe) {
+      parts.push('');
+    } else {
+      parts[parts.length - 1] += ch;
+    }
+  }
+  if (line.startsWith('|')) parts.shift();
+  if (trailingPipe) parts.pop();
+  return parts.map(clean);
+}
+
+// Strict subset of GFM: optional edge delimiters and escaped pipes, exactly three columns.
+// A malformed row is an error, never a row dropped from a medication schedule.
+function table(raw: string, firstColumn: 'Время' | 'Препарат'): string[][] {
+  const lines = raw.split(/\r?\n/u).slice(1);
+  while (lines.length && !lines[0].trim()) lines.shift();
+  const header = cells(lines.shift() ?? '');
+  const separator = cells(lines.shift() ?? '');
+  if (header.length !== 3 || header[0] !== firstColumn || header.some(c => !c)
+      || separator.length !== 3 || separator.some(c => !/^:?-{1,}:?$/u.test(c))) {
+    throw new ScheduleError('Нераспознанный заголовок или разделитель таблицы Markdown.');
+  }
+  let ended = false;
+  const rows: string[][] = [];
+  for (const line of lines) {
+    if (!line.trim()) {
+      ended = true;
+      continue;
+    }
+    if (ended) {
+      if (line.includes('|') || (firstColumn === 'Время' && /^\s*\d{1,2}:\d{2}(?!\d)/u.test(line))) {
+        throw new ScheduleError('Обнаружена строка графика за пределами таблицы Markdown.');
+      }
+      continue;
+    }
+    const row = cells(line);
+    if (row.length !== 3 || row.some(c => !c)) throw new ScheduleError('Неполная или неоднозначная строка таблицы Markdown.');
+    rows.push(row);
+  }
+  return rows;
+}
+
+const normalizedName = (s: string) => clean(s).normalize('NFC').replace(/\s+/gu, ' ').toLocaleLowerCase('ru');
+const labelAndText = /^\*\*([^*]+?):\*\*[ \t]*(.*)$|^\*\*([^*]+?)\*\*[ \t]*:[ \t]*(.*)$/u;
+
+function warningItems(raw: string) {
+  const list: { label: string; indent: number; text: string[] }[] = [];
+  let current: (typeof list)[number] | undefined;
+  let separated = false;
+  for (const line of raw.split(/\r?\n/u)) {
+    if (!line.trim()) {
+      separated = true;
+      continue;
+    }
+    const indent = line.match(/^[ \t]*/u)![0].replace(/\t/g, '    ').length;
+    const item = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[([ \txX]*)\](?:[ \t]+(.*)|[ \t]*$)/u.exec(line);
+    if (item) {
+      current = undefined;
+      separated = false;
+      if (item[1].trim()) continue;
+      const rawText = (item[2] ?? '').trim();
+      const bold = labelAndText.exec(rawText);
+      const plain = /^([^:]+):[ \t]*(.*)$/u.exec(rawText);
+      const label = clean(bold ? (bold[1] ?? bold[3]) : (plain?.[1] ?? ''));
+      const text = bold ? (bold[2] ?? bold[4]) : (plain?.[2] ?? rawText);
+      current = { label, indent, text: [text] };
+      list.push(current);
+    } else if (current && !/^\s*#/u.test(line)
+        && (indent > current.indent || (!separated && !/^\s*(?:[-*+]\s|\d+[.)]\s)/u.test(line)))) {
+      if (separated) current.text.push('');
+      current.text.push(line.trim());
+      separated = false;
+    } else {
+      current = undefined;
+    }
+  }
+  return list.map(item => ({ label: item.label, text: item.text.join('\n').trim() }));
+}
+
+function warningMatches(label: string, course: string) {
+  return label === course || label === baseName(course) || baseName(label) === course
+    || course.startsWith(label + ' ') || course.endsWith(' ' + label);
+}
+
+function associateWarnings(raw: string, courseNames: string[]) {
+  return warningItems(raw).map(warning => {
+    const label = normalizedName(warning.label);
+    const wholeName = courseNames.some(course => course === label || baseName(course) === label);
+    const labels = !label ? [] : wholeName ? [label] : label.split(/\s+и\s+/u);
+    const matches = labels.map(part => courseNames.filter(course => warningMatches(part, course)));
+    return {
+      ...warning,
+      targets: new Set(matches.flat()),
+      // Do not lose a typo or unrelated conjunction member just because another member matches.
+      unresolved: !matches.length || matches.some(group => !group.length),
+    };
+  });
 }
 
 // Collect the complete named paragraph, not a clause ending at punctuation.
-function namedParagraphs(raw: string, heading: RegExp, indentedOnly: boolean) {
+function namedParagraphs(raw: string) {
   const paragraphs: { name: string; text: string[] }[] = [];
   let current: (typeof paragraphs)[number] | undefined;
   for (const line of raw.split(/\r?\n/u)) {
-    const title = heading.exec(line);
+    const title = labelAndText.exec(line.trimStart());
     if (title) {
-      current = { name: clean(title[1]), text: [title[2].trim()] };
+      current = { name: normalizedName(title[1] ?? title[3]), text: [(title[2] ?? title[4]).trim()] };
       paragraphs.push(current);
-    } else if (/^\s*#/u.test(line) || (indentedOnly && (/^\s*$|^\S/u.test(line)))) {
+    } else if (/^\s*#/u.test(line)) {
       current = undefined;
     } else if (current) {
-      current.text.push(indentedOnly ? line.trim() : line.trimEnd());
+      current.text.push(line.trimEnd());
     }
   }
   return paragraphs.map(p => ({ name: p.name, text: p.text.join('\n').trim() }));
 }
 
 export function parseDraft(raw: string): { rows: number; entries: { source: string; spec: Spec }[] } {
-  const slots = table(section(raw, 1));
-  const courses = table(section(raw, 2));
+  const slots = table(section(raw, 1), 'Время');
+  const courses = table(section(raw, 2), 'Препарат');
   if (!slots.length || !courses.length) throw new ScheduleError('В Markdown не найдены обе таблицы.');
 
   const groups = new Map<string, Spec['slots']>();
@@ -73,26 +174,29 @@ export function parseDraft(raw: string): { rows: number; entries: { source: stri
     groups.set(name, list);
   }
 
-  const warnings = namedParagraphs(section(raw, 6), /^\s*[-*+] \[ \]\s+\*\*(.+?):\*\*[ \t]*(.*)$/u, true);
-  const instructions = namedParagraphs(section(raw, 5), /^\s*\*\*(.+?):\*\*[ \t]*(.*)$/u, false);
+  const warnings = associateWarnings(section(raw, 6), courses.map(([name]) => normalizedName(name)));
+  const globalWarnings = warnings.filter(w => w.unresolved);
+  const instructions = namedParagraphs(section(raw, 5));
   const seen = new Set<string>();
   const matched = new Set<string>();
   const entries = courses.map(([name, course, _count, ...other]) => {
-    if (!name || !course || other.length || seen.has(name)) {
+    if (!name || !course || other.length || seen.has(normalizedName(name))) {
       throw new ScheduleError('Неверная или повторная строка таблицы курсов.');
     }
-    seen.add(name);
+    seen.add(normalizedName(name));
     // Prefer a distinct exact label; never assign the same group to another course.
     const base = baseName(name);
     const label = groups.has(name) ? name : groups.has(base) ? base : undefined;
     if (label && matched.has(label)) throw new ScheduleError('Неоднозначное соответствие между графиком и курсами.');
     if (label) matched.add(label);
     let times = (label && groups.get(label)) || [];
-    const related = warnings.filter(w =>
-      [w.name, ...w.name.split(/\s+и\s+/u)].some(n => n === name || n === base || n === label || name.startsWith(n + ' ') || name.endsWith(' ' + n)),
-    );
+    const related = warnings.filter(w => !w.unresolved && w.targets.has(normalizedName(name)));
     const ambiguous = (label && unresolvedParity.get(label)) || [];
     const note = [...related.map(w => w.text || 'По курсу осталось открытое уточнение.'), ...ambiguous];
+    if (globalWarnings.length) {
+      note.push('Открытые уточнения, не привязанные к одному курсу. Сверь их перед активацией:',
+        ...globalWarnings.map(w => [w.label, w.text].filter(Boolean).join(': ') || 'Пустой пункт в разделе уточнений.'));
+    }
     let length: Spec['length'];
     let gated = ambiguous.length > 0;
     const days = /^(\d+) (?:день|дня|дней)$/u.exec(course);
@@ -103,7 +207,7 @@ export function parseDraft(raw: string): { rows: number; entries: { source: stri
       length = { kind: 'months', count: Number(months[1]) };
     } else if (course === '3 месяца, по 21 дню в месяц') {
       if (times.length) throw new ScheduleError('Неоднозначный формат циклического курса: есть строки в ежедневном графике.');
-      const texts = instructions.filter(p => p.name === name).map(p => p.text);
+      const texts = instructions.filter(p => p.name === normalizedName(name)).map(p => p.text);
       const dose = texts.length === 1 && texts[0].length <= 800 ? texts[0] : '';
       length = { kind: 'cycles', starts: ['', '', ''] };
       times = [{ id: 'slot-1', time: '', dose }];
@@ -123,7 +227,7 @@ export function parseDraft(raw: string): { rows: number; entries: { source: stri
     const injection = [...doseText, ...ambiguous].some(s => /внутримышечно/iu.test(s));
     if (injection) note.unshift('Инъекции выполняет медицинский работник.');
     const spec = checkedSpec({
-      name, length, slots: times, approvalRequired: gated || doseRequires || related.length > 0,
+      name, length, slots: times, approvalRequired: gated || doseRequires || related.length > 0 || globalWarnings.length > 0,
       approved: false, injection, note: note.join('\n'),
     }, false);
     return { source: 'md:' + createHash('sha256').update(name).digest('hex'), spec };

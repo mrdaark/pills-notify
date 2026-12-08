@@ -42,6 +42,7 @@ try {
  const diagnostics=await (await get('/api/push/diagnostics')).json();
  assert.match(diagnostics.workerLastSeen,/Z$/);
  assert.equal(diagnostics.lastSuccessfulPush,null);
+ assert.equal(diagnostics.missedJobs24h,0);
  const state=compose('ps','--status','running','--services').trim().split(/\s+/).sort();assert.deepEqual(state,['app','worker']);
  console.log('Compose smoke passed: private API, PWA assets, worker, and SQLite persistence.');
 } finally {compose('down','-v','--remove-orphans');}

@@ -63,3 +63,41 @@ test('serves the linked manifest, activates the real service worker and never pr
  await expect(page.getByText('Сервер Web Push пока не настроен.')).toBeVisible();
  expect(await page.evaluate(()=>window.permissionRequests)).toBe(0);
 });
+test('focus during a stale GET queues a fresh GET and does not expose stale actions',async({page,context})=>{
+ await page.goto(address);
+ const a=page.getByRole('article').filter({hasText:'Альфа'});
+ await expect(a.getByRole('button',{name:'Принял',exact:true})).toBeEnabled();
+ let first=0, followup=0, allowFirst!:()=>void, allowFollowup!:()=>void;
+ const pending=new Promise<void>(r=>{allowFirst=r;});
+ const latest=new Promise<void>(r=>{allowFollowup=r;});
+ await page.route('**/api/day?*',async route=>{
+  if(first===0){
+   first++;
+   const snapshot=await route.fetch();
+   followup=1; // response already formed, not yet visible to the client
+   await pending;
+   await route.fulfill({response:snapshot}).catch(()=>{});
+  }else{
+   followup++;
+   await latest;
+   await route.continue().catch(()=>{});
+  }
+ });
+ try {
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect.poll(()=>followup).toBe(1);
+  const b=await context.newPage();
+  await b.goto(address);
+  const updated=b.getByRole('article').filter({hasText:'Альфа'});
+  await updated.getByRole('button',{name:'Принял',exact:true}).click();
+  await expect(updated.getByText('Отмечено: принято')).toBeVisible();
+  await page.bringToFront();
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  allowFirst();
+  await expect.poll(()=>followup).toBe(2);
+  await expect(a.getByRole('button',{name:'Принял',exact:true})).toBeDisabled();
+  allowFollowup();
+  await expect(a.getByText('Отмечено: принято')).toBeVisible();
+  await b.close();
+ }finally{allowFirst();allowFollowup();}
+});

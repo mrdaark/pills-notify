@@ -31,16 +31,16 @@ export class Store {
     this.raw.pragma('foreign_keys = ON');
     this.raw.transaction(()=>{
       const version=this.raw.pragma('user_version',{simple:true});
-      const migrations=['001_initial.sql','002_mark_revisions.sql','003_push_diagnostics.sql','004_review_imported_drafts.sql'];
+      const migrations=['001_initial.sql','002_mark_revisions.sql','003_push_diagnostics.sql','004_review_imported_drafts.sql','005_missed_push_and_import_review.sql'];
       if(typeof version!=='number'||version<0||version>migrations.length)throw new Error('Unsupported database schema');
       for(let i=version;i<migrations.length;i++){
        this.raw.exec(readFileSync(resolve('migrations',migrations[i]),'utf8'));
        this.raw.pragma(`user_version = ${i+1}`);
       }
       this.raw.prepare('INSERT OR IGNORE INTO settings VALUES (?,?)').run('zone',zone);
+      const persisted=this.raw.prepare("SELECT value FROM settings WHERE key='zone'").pluck().get();
+      if(persisted!==zone)throw new Error('APP_TZ does not match the database. Do not silently shift an existing plan.');
     }).immediate();
-    const persisted=this.raw.prepare("SELECT value FROM settings WHERE key='zone'").pluck().get();
-    if(persisted!==zone)throw new Error('APP_TZ does not match the database. Do not silently shift an existing plan.');
     this.zone=zone;
    }catch(e){this.raw.close();throw e;}
  }
