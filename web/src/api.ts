@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
-import type {Course,Event,Revision} from '../../src/server/store.js';
-export type {Course,Event,Revision};
+import type {Course,DayCard,Event,Revision} from '../../src/server/store.js';
+export type {Course,DayCard,Event,Revision};
 export type {Spec} from '../../src/schedule.js';
 export type Info={today:string;zone:string;publicKey:string};
 export type Preview={effectiveDate:string;lastDate:string|null;before:Event[];after:Event[];alreadySent:boolean;replacesFuture:boolean;previewToken:string};

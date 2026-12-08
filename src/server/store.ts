@@ -3,7 +3,7 @@ import {mkdirSync,readFileSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import Database from 'better-sqlite3';
 import type {PushSubscription} from 'web-push';
-import {checkedSpec,date,lastDay,localDate,occurrences,plusDays,ScheduleError,startOfDay,validZone,withMedicineForm,type Occurrence,type Spec} from '../schedule.js';
+import {checkedSpec,date,lastDay,localDate,occurrences,plusDays,ScheduleError,startOfDay,validZone,withMedicineForm,type MedicineForm,type Occurrence,type Spec} from '../schedule.js';
 
 const BEFORE_HISTORY=-8_000_000_000_000_000;
 type Row={id:string;spec:string;revision:number};
@@ -13,6 +13,8 @@ const actionHash=(token:string)=>createHash('sha256').update(token).digest();
 type Version={course_id:string;revision:number;effective:number;eligible_from:number;spec:string};
 export type Mark='taken'|'skipped';
 export type Event=Occurrence & {version:number;eligibleFrom:number;mark:Mark|null;markedAt:number|null;markRevision:number};
+// A card may use course metadata for its icon without changing the occurrence.
+export type DayCard=Event & { displayForm?: Exclude<MedicineForm,'unknown'|'injection'> };
 export type MarkVersion=Pick<Event,'version'|'markRevision'>;
 export type Course={id:string;spec:Spec;revision:number;active:boolean;lastDate:string|null;hasFutureRevision:boolean};
 export type Revision={spec:unknown;activate:boolean;effective:'today'|'tomorrow';revision:number};
@@ -97,6 +99,23 @@ export class Store {
   if(!date.safeParse(d).success)throw new ScheduleError('Некорректная дата.');
   const ids=this.raw.prepare('SELECT DISTINCT course_id FROM versions').pluck().all() as string[];
   return ids.flatMap(id=>this.assemble(d,this.versions(id))).sort(compare);
+ }
+ dayCards(d:string,now:number):DayCard[] {
+  return this.raw.transaction(()=>{
+   const events=this.day(d);
+   if(d!==localDate(now,this.zone))return events;
+   const forms=new Map<string,DayCard['displayForm']>();
+   return events.map(e=>{
+    if(e.form!=='unknown')return e;
+    if(!forms.has(e.courseId)){
+     const {form}=withMedicineForm(JSON.parse(this.row(e.courseId).spec) as Spec);
+     // Fill only a missing display form. Never infer an injection from a newer course version.
+     forms.set(e.courseId,form==='unknown'||form==='injection'?undefined:form);
+    }
+    const displayForm=forms.get(e.courseId);
+    return displayForm?{...e,displayForm}:e;
+   });
+  })();
  }
  private proposal(id:string,patch:Revision,now:number){
   const row=this.row(id);

@@ -1,16 +1,16 @@
 import {useEffect,useRef,useState} from 'react';
-import {api,fmt,message,useQuery,type Event,type Info} from '../api.js';
+import {api,fmt,message,useQuery,type DayCard,type Event,type Info} from '../api.js';
 import {FormIcon,Icon} from '../Icons.js';
 import {Loading} from '../Loading.js';
 
 export function Day({date,info,history}:{date:string;info:Info;history:boolean}){
- const day=useQuery<Event[]>(`/day?date=${encodeURIComponent(date)}`,true);
+ const day=useQuery<DayCard[]>(`/day?date=${encodeURIComponent(date)}`,true);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[now,setNow]=useState(Date.now);
  const [menu,setMenu]=useState<string|null>(null);
  const focusAfter=useRef<string|null>(null), buttons=useRef(new Map<string,HTMLButtonElement>());
  const disabled=busy||day.loading||day.offline||Boolean(day.error);
  const rows=day.data??[];
- const groups=new Map<string,Event[]>();
+ const groups=new Map<string,DayCard[]>();
  for(const row of rows){const group=groups.get(row.time);if(group)group.push(row);else groups.set(row.time,[row]);}
  const taken=rows.filter(e=>e.mark==='taken').length, skipped=rows.filter(e=>e.mark==='skipped').length;
  const nextAt=rows.find(e=>e.mark===null&&e.at>=now)?.at;
@@ -62,7 +62,7 @@ export function Day({date,info,history}:{date:string;info:Info;history:boolean})
    const takeLabel=row.injection?'Введено':'Принял';
    const status=row.mark==='taken'?(row.injection?'Введено':'Принято'):'Пропущено';
    return <article key={row.id} className="intake-row">
-    <FormIcon form={row.form??(row.injection?'injection':'unknown')}/>
+    <FormIcon form={(!history?row.displayForm:undefined)??row.form??(row.injection?'injection':'unknown')}/>
     <div className="intake-copy"><h3>{row.name}</h3><p className="dose intake-dose">{row.dose}</p></div>
     <div className="intake-actions">
     {row.mark&&<span className={`intake-status ${row.mark}`}><Icon name={row.mark==='taken'?'check':'skip'} size={14}/>{status}</span>}

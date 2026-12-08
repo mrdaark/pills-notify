@@ -4,7 +4,7 @@ const date='2027-01-04';
 const at=(s:string)=>Date.parse(`${date}T${s}+03:00`);
 const spec={name:'Демо',start:date,length:{kind:'days',count:2},slots:[{id:'dose',time:'08:00',dose:'Демо'}]};
 
-it('projects legacy injection forms in drafts and historical snapshots without rewriting them',()=>{
+it.each(['capsule','suppository'])('projects legacy injection forms without rewriting their history when changed to %s',(form)=>{
  const store=new Store(':memory:','Europe/Moscow');
  try{
   const course=store.create({...spec,injection:true});
@@ -16,11 +16,11 @@ it('projects legacy injection forms in drafts and historical snapshots without r
   expect(store.list()[0].spec).toMatchObject({form:'injection',injection:true});
   expect(store.day(date)[0]).toMatchObject({form:'injection',injection:true,mark:'taken'});
   expect(store.day('2027-01-05')[0]).toMatchObject({form:'injection',injection:true});
-  const next={spec:{...spec,form:'capsule',injection:true},activate:true,effective:'tomorrow' as const,revision:1};
-  expect(store.preview(course.id,next,at('09:00')).after[0]).toMatchObject({form:'capsule',injection:false});
+  const next={spec:{...spec,form,injection:true},activate:true,effective:'tomorrow' as const,revision:1};
+  expect(store.preview(course.id,next,at('09:00')).after[0]).toMatchObject({form,injection:false});
   store.revise(course.id,next,at('09:00'));
   expect(store.day(date)[0].form).toBe('injection');
-  expect(store.day('2027-01-05')[0]).toMatchObject({form:'capsule',injection:false});
+  expect(store.day('2027-01-05')[0]).toMatchObject({form,injection:false});
   expect(store.create(spec).spec.form).toBe('unknown');
  }finally{store.raw.close();}
 });

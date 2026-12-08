@@ -36,6 +36,7 @@ try {
   const icon=await get(src);assert.equal(icon.status,200);assert.equal(icon.headers.get('content-type'),'image/png');
  }
  assert.equal((await get('/icons/capsule.svg')).headers.get('content-type'),'image/svg+xml');
+ assert.equal((await get('/icons/suppository.svg')).headers.get('content-type'),'image/svg+xml');
  const created=await fetch(origin+'/api/courses',{method:'POST',headers:{authorization:auth,origin,'content-type':'application/json'},body:JSON.stringify({name:'Synthetic smoke test',length:{kind:'days',count:1},slots:[]})});
  assert.equal(created.status,201);
  const draft=await created.json();assert.equal(draft.active,false);

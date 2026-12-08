@@ -15,7 +15,7 @@ const length=z.discriminatedUnion('kind',[
  z.object({kind:z.literal('end'),date:date.or(z.literal(''))}),
  z.object({kind:z.literal('cycles'),starts:z.array(date.or(z.literal(''))).max(3)})
 ]);
-const medicineForm=z.enum(['tablet','capsule','injection','unknown']);
+const medicineForm=z.enum(['tablet','capsule','injection','suppository','unknown']);
 export type MedicineForm=z.infer<typeof medicineForm>;
 // Old schedule versions and mark snapshots carry only the injection flag.
 export function withMedicineForm<T extends {form?:MedicineForm;injection?:boolean}>(value:T){

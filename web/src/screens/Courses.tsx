@@ -116,7 +116,7 @@ function Editor({course,info,close,saved}:{course:Course;info:Info;close:()=>voi
   {spec.note&&<p className="notice preserve">{spec.note}</p>}
   <label>Название<input value={spec.name} maxLength={120} required onChange={e=>update({name:e.target.value})}/></label>
   <fieldset className="form-picker"><legend>Форма препарата</legend><div className="form-choices">
-   {(['tablet','capsule','injection'] as const).map(form=><button type="button" key={form} aria-pressed={spec.form===form} onClick={()=>{const next=spec.form===form?'unknown':form;update({form:next,injection:next==='injection'});}}><FormIcon form={form} decorative/>{formNames[form]}</button>)}
+   {(['tablet','capsule','injection','suppository'] as const).map(form=><button type="button" key={form} aria-pressed={spec.form===form} onClick={()=>{const next=spec.form===form?'unknown':form;update({form:next,injection:next==='injection'});}}><FormIcon form={form} decorative/>{formNames[form]}</button>)}
   </div></fieldset>
   <div className="grid">
    <label>Тип курса<select value={spec.length.kind} onChange={e=>update({length:mode(e.target.value as Spec['length']['kind'])})}>

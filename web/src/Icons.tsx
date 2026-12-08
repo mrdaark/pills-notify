@@ -17,7 +17,7 @@ const shapes={
 export function Icon({name,size=22}:{name:keyof typeof shapes;size?:number}){
  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{shapes[name]}</svg>;
 }
-export const formNames:Record<MedicineForm,string>={tablet:'Таблетка',capsule:'Капсула',injection:'Инъекция',unknown:'Форма не указана'};
+export const formNames:Record<MedicineForm,string>={tablet:'Таблетка',capsule:'Капсула',injection:'Инъекция',suppository:'Свечи',unknown:'Форма не указана'};
 export function FormIcon({form,decorative=false}:{form:MedicineForm;decorative?:boolean}){
  return <img className="medicine-icon" width="24" height="24" src={`/icons/${form}.svg`} alt={decorative?'':formNames[form]} title={decorative?undefined:formNames[form]}/>;
 }

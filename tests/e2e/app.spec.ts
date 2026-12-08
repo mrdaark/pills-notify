@@ -7,14 +7,14 @@ declare global { interface Window { permissionRequests:number } }
 const date='2027-01-04';
 const fixed=Date.parse(`${date}T06:00:00+03:00`);
 const pw='synthetic-browser-verification';
-let api:ReturnType<typeof app>;let db:Store;let address:string;
+let api:ReturnType<typeof app>;let db:Store;let address:string;let now:number;
 test.beforeEach(async({context})=>{
- db=new Store(':memory:','Europe/Moscow');
+ db=new Store(':memory:','Europe/Moscow');now=fixed;
  const net= await import('node:net');
  const probe=net.createServer(); await new Promise<void>(r=>probe.listen(0,'127.0.0.1',r));
  const port=(probe.address() as AddressInfo).port; await new Promise<void>((r,j)=>probe.close(e=>e?j(e):r()));
  address=`http://127.0.0.1:${port}`;
- api=app(db,{origin:address,user:'tester',password:pw,publicKey:'',staticRoot:'web/dist',now:()=>fixed});
+ api=app(db,{origin:address,user:'tester',password:pw,publicKey:'',staticRoot:'web/dist',now:()=>now});
  await api.listen({port,host:'127.0.0.1'});
  await context.setHTTPCredentials({username:'tester',password:pw});
  for (const [name,id] of [['Альфа','a'],['Бета','b']]){
@@ -148,10 +148,11 @@ test('edits an active course through preview and moves only its future slot',asy
  await page.goto(address);
  await page.getByRole('link',{name:'Курсы',exact:true}).click();
  await page.getByRole('article').filter({hasText:'Альфа'}).getByRole('button',{name:'Редактировать'}).click();
- const capsule=page.getByRole('button',{name:'Капсула',exact:true});
- await capsule.click();await expect(capsule).toHaveAttribute('aria-pressed','true');
- await capsule.click();await expect(capsule).toHaveAttribute('aria-pressed','false');
- await capsule.click();
+ const form=page.getByRole('button',{name:'Свечи',exact:true});
+ await form.click();await expect(form).toHaveAttribute('aria-pressed','true');
+ await form.click();await expect(form).toHaveAttribute('aria-pressed','false');
+ await form.click();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320);
  await page.getByLabel('Время слота 1', {exact:true}).fill('09:00');
  await page.getByLabel('Когда применить').selectOption('today');
  const toolbar=page.getByRole('group',{name:'Действия редактора'});
@@ -159,6 +160,7 @@ test('edits an active course through preview and moves only its future slot',asy
  await expect(save).toHaveText('');
  const dialog=page.getByRole('dialog',{name:'Предпросмотр изменений'});
  await peek.click();await expect(dialog.getByText(/09:00/).first()).toBeVisible();
+ await expect(dialog.getByRole('img',{name:'Свечи',exact:true}).first()).toBeVisible();
  await page.keyboard.press('Escape');await expect(dialog).toBeHidden();await expect(peek).toBeFocused();
  await save.click();await expect(dialog).toBeVisible();
  const sheet=await dialog.boundingBox();
@@ -167,9 +169,17 @@ test('edits an active course through preview and moves only its future slot',asy
  expect(db.day(date).map(e=>e.time)).toEqual(['08:00','08:00']);
  await dialog.getByRole('button',{name:'Сохранить расписание'}).click();
  await expect(dialog).toBeHidden();
+ await page.reload();
+ await page.getByText('Фильтры и сортировка',{exact:true}).click();
+ await page.getByRole('combobox',{name:'Форма препарата',exact:true}).selectOption({label:'Свечи'});
+ await expect(page.getByRole('heading',{level:2})).toHaveText(['Альфа']);
  await page.getByRole('link',{name:'Сегодня',exact:true}).click();
  await expect(page.getByRole('heading',{name:'09:00'})).toBeVisible();
- await expect(page.getByRole('article').filter({hasText:'Альфа'}).getByRole('img',{name:'Капсула'})).toBeVisible();
+ const row=page.getByRole('article').filter({hasText:'Альфа'});
+ const icon=row.getByRole('img',{name:'Свечи',exact:true});await expect(icon).toBeVisible();
+ await expect.poll(()=>icon.evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+ await row.getByRole('button',{name:'Принял',exact:true}).click();
+ await expect(row.getByText('Принято',{exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'08:00'})).toBeVisible();
 });
 test('saves an inactive draft directly from the editor toolbar',async({page})=>{
@@ -227,6 +237,38 @@ test('shows compact icon controls and reveals skip only after the appointment',a
  await a.getByRole('button',{name:'Действия с отметкой'}).click();
  await a.getByRole('button',{name:'Отменить отметку'}).click();
  await expect(take).toBeFocused();
+});
+test('shows selected forms on Today for past slots and marks without changing history',async({page})=>{
+ const legacy={name:'Гамма',injection:true,start:date,length:{kind:'days',count:2},slots:[{id:'dose',time:'08:00',dose:'Тест'}]};
+ const course=db.create(legacy);db.revise(course.id,{spec:legacy,activate:true,effective:'today',revision:0},fixed-3_600_000);
+ const courses=db.list(fixed);
+ const original=db.day(date).find(e=>e.name==='Альфа')!;
+ now=original.at+60_000;
+ db.mark(original.id,'taken',original.at+1,original);
+ for(const c of courses){
+  const spec={...c.spec,form:c.spec.name==='Альфа'?'capsule':'tablet'};
+  db.revise(c.id,{spec,activate:true,effective:'tomorrow',revision:c.revision},now);
+ }
+ await page.goto(address);
+ const a=page.getByRole('article').filter({hasText:'Альфа'}), b=page.getByRole('article').filter({hasText:'Бета'});
+ await expect(a.getByRole('img',{name:'Капсула',exact:true})).toBeVisible();
+ await expect(a.getByText('Принято',{exact:true})).toBeVisible();
+ await expect(b.getByRole('img',{name:'Таблетка',exact:true})).toBeVisible();
+ await expect(b.getByRole('button',{name:'Принял',exact:true})).toBeVisible();
+ const c=page.getByRole('article').filter({hasText:'Гамма'});
+ await expect(c.getByRole('img',{name:'Инъекция',exact:true})).toBeVisible();
+ await expect(c.getByRole('button',{name:'Введено',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Следующий день',exact:true}).click();
+ await expect(page.getByLabel('Дата',{exact:true})).toHaveValue('2027-01-05');
+ await expect(a.getByRole('img',{name:'Капсула',exact:true})).toBeVisible();
+ await expect(a.getByRole('button',{name:'Принял',exact:true})).toBeVisible();
+ await expect(b.getByRole('img',{name:'Таблетка',exact:true})).toBeVisible();
+ await expect(c.getByRole('img',{name:'Таблетка',exact:true})).toBeVisible();
+ await page.getByRole('link',{name:'История',exact:true}).click();
+ await expect(a.getByRole('img',{name:'Форма не указана',exact:true})).toBeVisible();
+ await expect(a.getByText('Принято',{exact:true})).toBeVisible();
+ await expect(b.getByRole('img',{name:'Форма не указана',exact:true})).toBeVisible();
+ expect(db.day(date).map(e=>[e.version,e.form,e.mark])).toEqual([[1,'unknown','taken'],[1,'unknown',null],[1,'injection',null]]);
 });
 test('keeps short status badges beside the menu regardless of dose length',async({page})=>{
  const entries=[['Гамма','tablet','Тест','taken','Принято'],['Дельта','injection','Длинная тестовая инструкция '.repeat(5),'taken','Введено'],['Эпсилон','tablet','Демо','skipped','Пропущено']] as const;

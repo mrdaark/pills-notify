@@ -50,7 +50,7 @@ export function app(store:Store,o:Options){
  });
  const param=(v:unknown)=>z.object({id:z.string().min(1).max(200)}).parse(v).id;
  server.get('/api/info', async()=>({zone:store.zone,today:localDate(clock(),store.zone),publicKey:o.publicKey}));
- server.get('/api/day', async req=>store.day(z.object({date}).parse(req.query).date));
+ server.get('/api/day', async req=>store.dayCards(z.object({date}).parse(req.query).date,clock()));
  server.get('/api/courses',async()=>store.list(clock()));
  server.post('/api/courses',async(req,reply)=>reply.code(201).send(store.create(req.body)));
  server.post('/api/courses/:id/preview',async req=>{
