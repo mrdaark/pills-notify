@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {mkdirSync,readFileSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import Database from 'better-sqlite3';
@@ -7,6 +7,9 @@ import {checkedSpec,date,lastDay,localDate,occurrences,plusDays,ScheduleError,st
 
 const BEFORE_HISTORY=-8_000_000_000_000_000;
 type Row={id:string;spec:string;revision:number};
+type PushActionRow={event_id:string;version:number;mark_revision:number;expires_at:number};
+export type DeviceSubscription=PushSubscription & {detailed?:boolean};
+const actionHash=(token:string)=>createHash('sha256').update(token).digest();
 type Version={course_id:string;revision:number;effective:number;eligible_from:number;spec:string};
 export type Mark='taken'|'skipped';
 export type Event=Occurrence & {version:number;eligibleFrom:number;mark:Mark|null;markedAt:number|null;markRevision:number};
@@ -31,7 +34,7 @@ export class Store {
     this.raw.pragma('foreign_keys = ON');
     this.raw.transaction(()=>{
       const version=this.raw.pragma('user_version',{simple:true});
-      const migrations=['001_initial.sql','002_mark_revisions.sql','003_push_diagnostics.sql','004_review_imported_drafts.sql','005_missed_push_and_import_review.sql'];
+      const migrations=['001_initial.sql','002_mark_revisions.sql','003_push_diagnostics.sql','004_review_imported_drafts.sql','005_missed_push_and_import_review.sql','006_push_actions.sql'];
       if(typeof version!=='number'||version<0||version>migrations.length)throw new Error('Unsupported database schema');
       for(let i=version;i<migrations.length;i++){
        this.raw.exec(readFileSync(resolve('migrations',migrations[i]),'utf8'));
@@ -152,10 +155,39 @@ export class Store {
    return {...current,mark:status,markedAt:now,markRevision};
   }).immediate();
  }
- putSubscription(s:PushSubscription,now=Date.now()):void {
-  this.raw.prepare('INSERT INTO subscriptions VALUES (?,?,?) ON CONFLICT(endpoint) DO UPDATE SET value=excluded.value').run(s.endpoint,JSON.stringify(s),now);
+ putSubscription(s:DeviceSubscription,now=Date.now()):void {
+  this.raw.transaction(()=>{
+   const old=this.subscription(s.endpoint);
+   this.raw.prepare('INSERT INTO subscriptions VALUES (?,?,?) ON CONFLICT(endpoint) DO UPDATE SET value=excluded.value').run(s.endpoint,JSON.stringify(s),now);
+   if(s.detailed!==true||old?.keys.auth!==s.keys.auth||old?.keys.p256dh!==s.keys.p256dh)
+    this.raw.prepare('DELETE FROM push_actions WHERE endpoint=?').run(s.endpoint);
+  }).immediate();
  }
- subscription(endpoint:string):PushSubscription|undefined {
+ issuePushAction(endpoint:string,e:Event,now:number) {
+  const expiry=e.at+60*60_000;
+  if(now<e.at||now>=expiry||e.mark!==null)return undefined;
+  const token=randomBytes(32).toString('base64url');
+  const result=this.raw.prepare(`INSERT INTO push_actions (token_hash,endpoint,event_id,version,mark_revision,expires_at)
+   SELECT ?,endpoint,?,?,?,? FROM subscriptions WHERE endpoint=? AND json_extract(value,'$.detailed')=1`)
+   .run(actionHash(token),e.id,e.version,e.markRevision,expiry,endpoint);
+  return result.changes===1?token:undefined;
+ }
+ takeFromPush(token:string,now:number) {
+  return this.raw.transaction(()=>{
+   const hash=actionHash(token);
+   const action=this.raw.prepare('SELECT * FROM push_actions WHERE token_hash=?').get(hash) as PushActionRow|undefined;
+   if(!action||action.expires_at<=now)return false;
+   // Consume in the same transaction. An outdated notification cannot alter a later revision,
+   // even after an undo, and this action never replaces an existing mark.
+   this.raw.prepare('DELETE FROM push_actions WHERE token_hash=?').run(hash);
+   const d=action.event_id.split(':')[1];
+   const e=this.day(d).find(row=>row.id===action.event_id);
+   if(!e||e.at>now||e.mark!==null||e.version!==action.version||e.markRevision!==action.mark_revision)return false;
+   this.mark(e.id,'taken',now,e);
+   return true;
+  }).immediate();
+ }
+ subscription(endpoint:string):DeviceSubscription|undefined {
   const row=this.raw.prepare('SELECT value FROM subscriptions WHERE endpoint=?').pluck().get(endpoint) as string|undefined;
   return row?JSON.parse(row):undefined;
  }

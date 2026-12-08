@@ -2,6 +2,9 @@ import type {MedicineForm} from '../../src/schedule.js';
 
 const shapes={
  check:<path d="m5 12 4.5 4.5L19 7"/>,
+ edit:<path d="m4 15 11-11a3.5 3.5 0 0 1 5 5L9 20l-6 1zM14 5l5 5"/>,
+ save:<><path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M7 3v6h10V3M7 21v-8h10v8"/></>,
+ eye:<><path d="M2 12s3.7-6.5 10-6.5S22 12 22 12s-3.7 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></>,
  skip:<path d="m6.5 6.5 11 11m0-11-11 11"/>,
  more:<g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g>,
  undo:<path d="M9 5 4 10l5 5M5 10h10a5 5 0 0 1 0 10h-3"/>,

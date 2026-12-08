@@ -1,12 +1,45 @@
-import {useState,type FormEvent} from 'react';
-import {FormIcon,formNames} from '../Icons.js';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {FormIcon,Icon,formNames} from '../Icons.js';
+import {Loading} from '../Loading.js';
 import {api,fmt,message,useQuery,type Course,type Event,type Info,type Preview,type Revision,type Spec} from '../api.js';
 
 function blankSlot():Spec['slots'][number]{return {id:crypto.randomUUID(),time:'',dose:''};}
 const mode=(kind:Spec['length']['kind']):Spec['length']=>kind==='days'?{kind,count:1}:kind==='months'?{kind,count:1}:kind==='cycles'?{kind,starts:['','','']}:{kind,date:''};
 
+const statusNames={active:'Активен',review:'Нужно уточнение',draft:'Черновик',completed:'Завершён'};
+const lengthNames:Record<Spec['length']['kind'],string>={days:'Дни',months:'Календарные месяцы',end:'До даты включительно',cycles:'Три цикла по 21 дню'};
+const sortNames={added:'По порядку добавления','name-asc':'Название: А–Я','name-desc':'Название: Я–А','start-desc':'Дата начала: сначала новые','start-asc':'Дата начала: сначала старые',status:'По статусу'};
+const nameOrder=new Intl.Collator('ru',{sensitivity:'base',numeric:true});
+const statusOrder=Object.keys(statusNames);
+const startOf=(c:Course)=>c.spec.length.kind==='cycles'?c.spec.length.starts[0]||c.spec.start:c.spec.start;
+function statusOf(c:Course,today:string):keyof typeof statusNames{
+ if(c.active)return c.lastDate&&c.lastDate<today?'completed':'active';
+ return c.spec.approvalRequired&&!c.spec.approved?'review':'draft';
+}
+type CourseFilters={status:keyof typeof statusNames|'all';form:Spec['form']|'all';length:Spec['length']['kind']|'all';sort:keyof typeof sortNames};
+const defaults:CourseFilters={status:'all',form:'all',length:'all',sort:'added'};
+function FilterSelect<K extends keyof CourseFilters>({label,value,options,change}:{label:string;value:CourseFilters[K];options:Partial<Record<CourseFilters[K],string>>;change:(v:CourseFilters[K])=>void}){
+ return <label>{label}<select value={value} onChange={e=>change(e.target.value as CourseFilters[K])}>
+  {Object.entries(options).map(([k,text])=><option key={k} value={k}>{String(text)}</option>)}
+ </select></label>;
+}
+
 export function Courses({info}:{info:Info}){
  const courses=useQuery<Course[]>('/courses',true);
+ const [filters,setFilters]=useState(defaults);
+ const setFilter=<K extends keyof CourseFilters>(key:K,value:CourseFilters[K])=>setFilters(f=>({...f,[key]:value}));
+ const count=courses.data?.length??0;
+ const visible=(courses.data??[]).map(course=>({course,status:statusOf(course,info.today),start:startOf(course)})).filter(({course,status})=>
+  (filters.status==='all'||filters.status===status)&&(filters.form==='all'||filters.form===course.spec.form)
+  &&(filters.length==='all'||filters.length===course.spec.length.kind));
+ if(filters.sort!=='added')visible.sort((a,b)=>{
+  const name=nameOrder.compare(a.course.spec.name,b.course.spec.name);
+  if(filters.sort==='name-asc'||filters.sort==='name-desc')return filters.sort==='name-asc'?name:-name;
+  if(filters.sort==='status')return statusOrder.indexOf(a.status)-statusOrder.indexOf(b.status)||name;
+  if(!a.start||!b.start)return Number(!a.start)-Number(!b.start)||name;
+  return (filters.sort==='start-asc'?a.start.localeCompare(b.start):b.start.localeCompare(a.start))||name;
+ });
+ const changed=Object.keys(defaults).some(key=>filters[key as keyof CourseFilters]!==defaults[key as keyof CourseFilters]);
  const [selected,setSelected]=useState<Course|null>(null),[adding,setAdding]=useState(false),[name,setName]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  async function create(e:FormEvent){
   e.preventDefault();setError('');setBusy(true);
@@ -16,15 +49,29 @@ export function Courses({info}:{info:Info}){
  return <>
   <section className="title"><div><p className="kicker">Настройка</p><h1>Курсы</h1><p className="muted">Часы, даты и правила приёма.</p></div><button className="primary" onClick={()=>setAdding(!adding)}>{adding?'Отмена':'Новый курс'}</button></section>
   {courses.error&&<p role="alert" className="notice error">{courses.error}</p>}
-  {courses.loading&&!courses.data&&<p role="status">Загрузка…</p>}
+  {courses.loading&&!courses.data&&<Loading/>}
   {adding&&<form className="panel stack" onSubmit={create}><label>Название курса<input value={name} onChange={e=>setName(e.target.value)} required maxLength={120}/></label>
    {error&&<p role="alert" className="notice error">{error}</p>}<button type="submit" disabled={busy}>Создать черновик</button></form>}
   {selected&&<Editor key={`${selected.id}:${selected.revision}`} course={selected} info={info} close={()=>setSelected(null)} saved={()=>{setSelected(null);courses.reload();}}/>}
   {courses.data?.length===0&&<div className="panel empty"><h2>Пока нет курсов</h2><p>Добавь курс вручную или импортируй план через команду на сервере.</p></div>}
-  <div className="cards">{courses.data?.map(c=>{
-   const state=c.active?(c.lastDate&&c.lastDate<info.today?'Завершён':'Активен'):(c.spec.approvalRequired&&!c.spec.approved?'Нужно уточнение':'Черновик');
-   return <article className="panel course" key={c.id}><div className="course-copy"><FormIcon form={c.spec.form}/><div><p className="badge">{state}{c.hasFutureRevision?' · есть будущая правка':''}</p><h2>{c.spec.name}</h2><p className="muted small">{c.spec.start?`Старт: ${fmt(c.spec.start)}`:'Дата старта не задана'}</p></div></div>
-    <a className="button" href="#course-editor" onClick={e=>{e.preventDefault();setSelected(c);requestAnimationFrame(()=>document.getElementById('course-editor')?.scrollIntoView({block:'start'}));}}>Редактировать</a></article>;
+  {count>0&&<details className="panel course-filters"><summary><span>Фильтры и сортировка</span><span className="filter-count" role="status">{visible.length} из {count}</span></summary>
+   <div className="filter-controls">
+    <FilterSelect<'status'> label="Статус" value={filters.status} options={{all:'Все статусы',...statusNames}} change={v=>setFilter('status',v)}/>
+    <FilterSelect<'form'> label="Форма препарата" value={filters.form} options={{all:'Все формы',...formNames}} change={v=>setFilter('form',v)}/>
+    <FilterSelect<'length'> label="Тип курса" value={filters.length} options={{all:'Все типы',...lengthNames}} change={v=>setFilter('length',v)}/>
+    <FilterSelect<'sort'> label="Сортировка" value={filters.sort} options={sortNames} change={v=>setFilter('sort',v)}/>
+   </div>
+   {changed&&<button type="button" className="small" onClick={()=>setFilters(defaults)}>Сбросить</button>}
+  </details>}
+  {count>0&&visible.length===0&&<div className="panel empty"><h2>Курсы не найдены</h2><p>Измени выбранные фильтры.</p></div>}
+  <div className="cards">{visible.map(({course:c,status,start})=>{
+   return <article className="panel course" key={c.id}><div className="course-copy"><FormIcon form={c.spec.form}/><div><p className="badge">{statusNames[status]}{c.hasFutureRevision?' · есть будущая правка':''}</p><h2>{c.spec.name}</h2><p className="muted small">{start?`Старт: ${fmt(start)}`:'Дата старта не задана'}</p></div></div>
+    <button className="icon-button course-edit" type="button" aria-label="Редактировать" title="Редактировать" onClick={()=>{
+     setSelected(c);requestAnimationFrame(()=>{
+      const editor=document.getElementById('course-editor');
+      editor?.focus({preventScroll:true});editor?.scrollIntoView({block:'start'});
+     });
+    }}><Icon name="edit"/></button></article>;
   })}</div>
  </>;
 }
@@ -34,18 +81,38 @@ function Editor({course,info,close,saved}:{course:Course;info:Info;close:()=>voi
  const [effective,setEffective]=useState<'today'|'tomorrow'>(course.active?'tomorrow':'today');
  const [activate,setActivate]=useState(course.active), [preview,setPreview]=useState<Preview|null>(null);
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const originButton=useRef<HTMLButtonElement|null>(null);
  const update=(patch:Partial<Spec>)=>{setSpec(s=>({...s,...patch}));setPreview(null);setError('');};
  const slot=(i:number,patch:Partial<Spec['slots'][number]>)=>update({slots:spec.slots.map((s,n)=>n===i?{...s,...patch}:s)});
  const payload:Revision={activate,effective,spec,revision:course.revision};
- async function submit(action:'preview'|'save'){
+ const requiresPreview=activate||course.active;
+ function dismissPreview(){
+  setPreview(null);requestAnimationFrame(()=>originButton.current?.focus({preventScroll:true}));
+ }
+ async function submit(action:'preview'|'save'|'confirm'){
+  if(busy||(action==='confirm'&&!preview))return;
   setError('');setBusy(true);
   try {
-   if(action==='preview')setPreview(await api<Preview>(`/courses/${course.id}/preview`,'POST',payload));
+   if(action==='preview'||(action==='save'&&requiresPreview))setPreview(await api<Preview>(`/courses/${course.id}/preview`,'POST',payload));
    else{await api<Course>(`/courses/${course.id}`,'PUT',{...payload,previewToken:preview?.previewToken});saved();}
-  }catch(e){setError(message(e));setPreview(null);}finally{setBusy(false);}
+  }catch(e){setError(message(e));dismissPreview();}finally{setBusy(false);}
  }
- return <form id="course-editor" className="panel editor stack" onSubmit={e=>{e.preventDefault();void submit('preview');}}>
-  <div className="split"><div><p className="kicker">Редактор</p><h2>{course.spec.name}</h2></div><button type="button" onClick={close}>Закрыть</button></div>
+ return <><form id="course-editor" tabIndex={-1} aria-labelledby="course-editor-title" className="panel editor stack" aria-busy={busy} onSubmit={e=>{
+  e.preventDefault();
+  const submitter=(e.nativeEvent as SubmitEvent).submitter;
+  originButton.current=submitter instanceof HTMLButtonElement?submitter:null;
+  void submit(submitter?.getAttribute('value')==='preview'?'preview':'save');
+ }}>
+  <header className="editor-toolbar">
+   <div><p className="kicker">Редактор</p><h2 id="course-editor-title">{course.spec.name}</h2></div>
+   <div className="editor-tools" role="group" aria-label="Действия редактора">
+    <button type="submit" value="save" className="icon-button editor-save" aria-label="Сохранить" title="Сохранить" disabled={busy}><Icon name="save"/></button>
+    <button type="submit" value="preview" className="icon-button" aria-label="Предпросмотр" title="Предпросмотр" disabled={busy}><Icon name="eye"/></button>
+    <button type="button" className="icon-button" aria-label="Закрыть редактор" title="Закрыть редактор" disabled={busy} onClick={close}><Icon name="skip"/></button>
+   </div>
+  </header>
+  {error&&<p className="notice error" role="alert">{error}</p>}
+  <fieldset className="editor-fields stack" disabled={busy} aria-label="Параметры курса">
   {spec.note&&<p className="notice preserve">{spec.note}</p>}
   <label>Название<input value={spec.name} maxLength={120} required onChange={e=>update({name:e.target.value})}/></label>
   <fieldset className="form-picker"><legend>Форма препарата</legend><div className="form-choices">
@@ -53,7 +120,7 @@ function Editor({course,info,close,saved}:{course:Course;info:Info;close:()=>voi
   </div></fieldset>
   <div className="grid">
    <label>Тип курса<select value={spec.length.kind} onChange={e=>update({length:mode(e.target.value as Spec['length']['kind'])})}>
-    <option value="days">Дни</option><option value="months">Календарные месяцы</option><option value="end">До даты включительно</option><option value="cycles">Три цикла по 21 дню</option>
+    {Object.entries(lengthNames).map(([key,label])=><option key={key} value={key}>{label}</option>)}
    </select></label>
    {spec.length.kind!=='cycles'&&<label>Фактическая дата начала<input type="date" value={spec.start} required={activate} onChange={e=>update({start:e.target.value})}/></label>}
    {spec.length.kind==='end'&&<label>Последний день<input type="date" value={spec.length.date} required={activate} onChange={e=>update({length:{kind:'end',date:e.target.value}})}/></label>}
@@ -74,17 +141,33 @@ function Editor({course,info,close,saved}:{course:Course;info:Info;close:()=>voi
   {spec.approvalRequired&&<label className="check"><input type="checkbox" checked={spec.approved} onChange={e=>update({approved:e.target.checked})}/> Уточнения по назначению получены, схема подтверждена</label>}
   {!course.active&&<label className="check"><input type="checkbox" checked={activate} onChange={e=>{setActivate(e.target.checked);setPreview(null);setError('');}}/> Активировать курс после сохранения</label>}
   {activate&&<label>Когда применить<select value={effective} onChange={e=>{setEffective(e.target.value as 'today'|'tomorrow');setPreview(null);setError('');}}><option value="today">Сегодня, только к будущим приёмам</option><option value="tomorrow">Завтра</option></select></label>}
-  {error&&<p className="notice error" role="alert">{error}</p>}
-  <div className="actions"><button type="submit" disabled={busy}>Предпросмотр</button>{!activate&&!course.active&&<button type="button" className="primary" disabled={busy} onClick={()=>void submit('save')}>Сохранить черновик</button>}</div>
-  {preview&&<section aria-label="Предпросмотр изменений" className="notice stack" aria-live="polite"><h3>Предпросмотр изменений</h3>
+  </fieldset>
+ </form>
+ {preview&&<PreviewSheet preview={preview} name={spec.name} zone={info.zone} active={requiresPreview} busy={busy} close={dismissPreview} confirm={()=>void submit('confirm')}/>}
+ </>;
+}
+
+function PreviewSheet({preview,name,zone,active,busy,close,confirm}:{preview:Preview;name:string;zone:string;active:boolean;busy:boolean;close:()=>void;confirm:()=>void}){
+ const ref=useRef<HTMLDialogElement>(null);
+ useEffect(()=>{
+  const dialog=ref.current;
+  if(!dialog)return;
+  dialog.showModal();return ()=>dialog.close();
+ },[]);
+ return <dialog ref={ref} className="preview-sheet" aria-labelledby="preview-title" aria-busy={busy} onCancel={e=>{e.preventDefault();if(!busy)close();}}>
+  <header><h2 id="preview-title">Предпросмотр изменений</h2><button className="icon-button" type="button" aria-label="Закрыть предпросмотр" title="Закрыть предпросмотр" onClick={close} disabled={busy}><Icon name="skip"/></button></header>
+  <div className="preview-content stack">
+   <p className="muted preview-name">{name}</p>
+   {active?<>
     <p>Применить: {fmt(preview.effectiveDate)}{preview.lastDate?` · Последний день: ${fmt(preview.lastDate)}`:''}. Прошлые и уже отмеченные приёмы не изменятся.</p>
     {preview.replacesFuture&&<p>Эта правка заменит ранее запланированные будущие изменения.</p>}
     {preview.alreadySent&&<p>Уже отправленные уведомления нельзя отозвать.</p>}
     <div className="grid"><PreviewList title="Было" events={preview.before}/><PreviewList title="Станет" events={preview.after}/></div>
-    <p className="muted small">Предпросмотр показывает ближайшие приёмы. Часовой пояс: {info.zone}.</p>
-    {activate&&<button className="primary" type="button" disabled={busy} onClick={()=>void submit('save')}>Сохранить расписание</button>}
-  </section>}
- </form>;
+    <p className="muted small">Показаны ближайшие приёмы. Часовой пояс: {zone}.</p>
+   </>:<p>Черновик не добавляет приёмы в расписание, пока курс не активирован.</p>}
+  </div>
+  <div className="preview-controls"><button type="button" onClick={close} disabled={busy}>Назад к правкам</button><button className="primary" type="button" disabled={busy} onClick={confirm}>{active?'Сохранить расписание':'Сохранить черновик'}</button></div>
+ </dialog>;
 }
 
 function PreviewList({title,events}:{title:string;events:Event[]}){

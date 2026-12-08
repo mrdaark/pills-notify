@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {api,message,useQuery,type Info} from '../api.js';
 const supported='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window&&window.isSecureContext;
 function keyBytes(key:string){const s=key.replace(/-/g,'+').replace(/_/g,'/');const str=atob(s.padEnd(Math.ceil(s.length/4)*4,'='));return Uint8Array.from(str,c=>c.charCodeAt(0));}
@@ -8,25 +8,43 @@ async function worker(){
  throw new Error('Service Worker не готов. Обнови приложение и повтори.');
 }
 export function Notifications({info}:{info:Info}){
- const [sub,setSub]=useState<PushSubscription|null>(null),[enabled,setEnabled]=useState(false),[permission,setPermission]=useState<NotificationPermission>(supported?Notification.permission:'denied');
+ const [sub,setSub]=useState<PushSubscription|null>(null),[enabled,setEnabled]=useState(false),[detailed,setDetailed]=useState(false),[permission,setPermission]=useState<NotificationPermission>(supported?Notification.permission:'denied');
  const diagnostics=useQuery<{workerLastSeen:string|null;lastSuccessfulPush:string|null;pendingJobs:number;failedJobs24h:number;missedJobs24h:number;activeSubscriptions:number}>('/push/diagnostics',true);
  const [pending,setPending]=useState(false),[error,setError]=useState(''),[feedback,setFeedback]=useState('');
+ const statusVersion=useRef(0), saving=useRef(false);
+ function startAction(){
+  if(saving.current)return false;
+  saving.current=true;++statusVersion.current;
+  setPending(true);setError('');setFeedback('');
+  return true;
+ }
+ function finishAction(){saving.current=false;setPending(false);}
  useEffect(()=>{
   if(!supported)return;
   let ignore=false;
   const refresh=async()=>{
+   if(saving.current)return;
+   const version=++statusVersion.current;
+   const current=()=>!ignore&&version===statusVersion.current;
    try {
     const r=await navigator.serviceWorker.getRegistration('/');
     const s=await r?.pushManager.getSubscription()??null;
-    const state=s?await api<{enabled:boolean}>('/push/status','POST',{endpoint:s.endpoint}):{enabled:false};
-    if(!ignore){setSub(s);setEnabled(state.enabled);setPermission(Notification.permission);}
-   }catch(e){if(!ignore)setError(message(e));}
+    const state=s?await api<{enabled:boolean;detailed:boolean}>('/push/status','POST',{endpoint:s.endpoint}):{enabled:false,detailed:false};
+    if(current()){setSub(s);setEnabled(state.enabled);setDetailed(state.detailed);setPermission(Notification.permission);}
+   }catch(e){if(current())setError(message(e));}
   };
   void refresh();window.addEventListener('focus',refresh);
   return ()=>{ignore=true;window.removeEventListener('focus',refresh);};
  },[]);
+ async function changeDetails(value:boolean){
+  if(!sub||!enabled||!startAction())return;
+  try {
+   const saved=await api<{detailed:boolean}>('/push/subscriptions','POST',{...sub.toJSON(),detailed:value});
+   setDetailed(saved.detailed);
+  }catch(e){setError(message(e));}finally{finishAction();}
+ }
  async function run(action:'enable'|'disable'|'test'){
-  setPending(true);setError('');setFeedback('');
+  if(!startAction())return;
   try{
    if(action==='enable'){
     const perm=await Notification.requestPermission();setPermission(perm);
@@ -38,16 +56,16 @@ export function Notifications({info}:{info:Info}){
     }
     const next=current??await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:keyBytes(info.publicKey)});
     setSub(next);
-    await api('/push/subscriptions','POST',next.toJSON());setEnabled(true);setFeedback('Уведомления подключены для этого устройства.');
+    await api('/push/subscriptions','POST',next.toJSON());setEnabled(true);setDetailed(false);setFeedback('Уведомления подключены для этого устройства.');
    }else if(sub){
     if(action==='disable'){
      await api('/push/subscriptions','DELETE',{endpoint:sub.endpoint});setEnabled(false);
-     await sub.unsubscribe();setSub(null);setFeedback('Уведомления отключены для этого устройства.');
+     await sub.unsubscribe();setSub(null);setDetailed(false);setFeedback('Уведомления отключены для этого устройства.');
     }else{
      await api('/push/test','POST',{endpoint:sub.endpoint});setFeedback('Сервис доставки принял тестовый пуш. Проверь, появился ли он на устройстве.');
     }
    }
-  }catch(e){setError(message(e));}finally{setPending(false);}
+  }catch(e){setError(message(e));}finally{finishAction();}
  }
  return <><section className="title"><div><p className="kicker">Настройка</p><h1>Уведомления</h1><p className="muted">Для этого браузера и устройства.</p></div></section>
   <section className="panel stack"><h2>{enabled?'Подключены':'Не подключены'}</h2>
@@ -57,7 +75,9 @@ export function Notifications({info}:{info:Info}){
     <div className="actions">{enabled?<><button className="primary" disabled={pending||!info.publicKey} onClick={()=>void run('test')}>Тестовый пуш</button><button disabled={pending} onClick={()=>void run('disable')}>Отключить</button></>:<button className="primary" disabled={pending||!info.publicKey||permission==='denied'} onClick={()=>void run('enable')}>Включить уведомления</button>}</div>
    </>}
    {error&&<p role="alert" className="notice error">{error}</p>}{feedback&&<p role="status" className="notice">{feedback}</p>}
-   <p className="muted">Названия препаратов и дозы не показываются в уведомлении. Доставка зависит от интернета, настроек браузера и Android.</p>
+   {enabled&&<label className="check"><input type="checkbox" checked={detailed} disabled={pending||!sub||!info.publicKey} onChange={e=>void changeDetails(e.target.checked)}/> Показывать название и дозу</label>}
+   <p className="muted">Подробные уведомления показывают название и дозу на экране блокировки. Для коротких инструкций доступна кнопка «Принял», для длинных нужно открыть расписание. Без этой настройки текст остаётся нейтральным.</p>
+   <p className="muted small">Доставка и отображение кнопки зависят от браузера, сети и настроек Android.</p>
    <p className="muted">Для установки открой меню Chrome и выбери «Установить приложение» или «Добавить на главный экран».</p>
   </section>
   <section className="panel stack" aria-label="Диагностика доставки">

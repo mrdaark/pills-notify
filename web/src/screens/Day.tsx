@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {api,fmt,message,useQuery,type Event,type Info} from '../api.js';
 import {FormIcon,Icon} from '../Icons.js';
+import {Loading} from '../Loading.js';
 
 export function Day({date,info,history}:{date:string;info:Info;history:boolean}){
  const day=useQuery<Event[]>(`/day?date=${encodeURIComponent(date)}`,true);
@@ -20,6 +21,12 @@ export function Day({date,info,history}:{date:string;info:Info;history:boolean})
   return ()=>{window.clearTimeout(timeout);window.removeEventListener('focus',sync);document.removeEventListener('visibilitychange',sync);};
  },[now,nextAt]);
  useEffect(()=>{setMenu(null);focusAfter.current=null;},[date]);
+ useEffect(()=>{
+  const sw=navigator.serviceWorker;
+  const refresh=(e:MessageEvent)=>{if(e.data?.type==='dose-marked')day.reload();};
+  sw?.addEventListener('message',refresh);
+  return ()=>sw?.removeEventListener('message',refresh);
+ },[day.reload]);
  useEffect(()=>{
   if(disabled||!focusAfter.current)return;
   const button=buttons.current.get(focusAfter.current);
@@ -47,17 +54,19 @@ export function Day({date,info,history}:{date:string;info:Info;history:boolean})
   {day.offline&&<p role="alert" className="notice error">Нет сети. Показан последний загруженный график; отметки отключены.</p>}
   {day.error&&!day.offline&&<p role="alert" className="notice error">Не удалось обновить график. {day.error} <button onClick={day.reload}>Повторить</button></p>}
   {error&&<p role="alert" className="notice error">{error}</p>}
-  {!day.data&&day.loading&&<p role="status">Загрузка…</p>}
+  {!day.data&&day.loading&&<Loading/>}
   {day.data&&<p className="day-stats" aria-live="polite">Принято: <strong>{taken} из {rows.length}</strong>{skipped>0&&<span> · Пропущено: {skipped}</span>}</p>}
   {rows.length>0&&<div className="segments" aria-hidden="true">{rows.map(e=><span key={e.id} className={e.mark??undefined}/>)}</div>}
   {day.data?.length===0&&<div className="panel empty"><h2>Приёмов нет</h2><p>На эту дату нет активных курсов.</p><a href="#/courses">Открыть курсы</a></div>}
   {[...groups].map(([time,list])=><section className="slot" key={time}><h2>{time}</h2><div className="intake-group">{list.map(row=>{
    const takeLabel=row.injection?'Введено':'Принял';
-   const status=row.mark==='taken'?(row.injection?'Отмечено: введено':'Отмечено: принято'):'Отмечено: пропущено';
+   const status=row.mark==='taken'?(row.injection?'Введено':'Принято'):'Пропущено';
    return <article key={row.id} className="intake-row">
     <FormIcon form={row.form??(row.injection?'injection':'unknown')}/>
-    <div className="intake-copy"><h3>{row.name}</h3><div className="intake-meta"><span className="dose">{row.dose}</span>{row.mark&&<span className={`intake-status ${row.mark}`}>{status}</span>}</div></div>
-    <div className="intake-actions">{row.mark?<div className="row-menu" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setMenu(null);}} onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();setMenu(null);buttons.current.get(row.id)?.focus();}}}>
+    <div className="intake-copy"><h3>{row.name}</h3><p className="dose intake-dose">{row.dose}</p></div>
+    <div className="intake-actions">
+    {row.mark&&<span className={`intake-status ${row.mark}`}><Icon name={row.mark==='taken'?'check':'skip'} size={14}/>{status}</span>}
+    {row.mark?<div className="row-menu" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setMenu(null);}} onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();setMenu(null);buttons.current.get(row.id)?.focus();}}}>
      <button ref={node=>mainButton(row.id,node)} type="button" className="icon-button" aria-label="Действия с отметкой" title="Действия с отметкой" aria-expanded={menu===row.id} disabled={disabled} onClick={()=>setMenu(menu===row.id?null:row.id)}><Icon name="more"/></button>
      {menu===row.id&&<div className="row-menu-panel"><button type="button" disabled={disabled} onClick={()=>void mark(row,null)}><Icon name="undo" size={18}/>Отменить отметку</button></div>}
     </div>:<>

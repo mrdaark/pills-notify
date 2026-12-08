@@ -23,9 +23,9 @@ test('refreshes a second tab on focus, visibility, reconnect and the visible pol
   await a.clock.install({time:now});
   await a.goto(address); await expect(a.getByText('Первая доза')).toBeVisible();
   await b.goto(address); await b.getByRole('button',{name:'Принял',exact:true}).click();
-  await expect(b.getByText('Отмечено: принято')).toBeVisible();
+  await expect(b.getByText('Принято',{exact:true})).toBeVisible();
   await a.evaluate(()=>window.dispatchEvent(new Event('focus')));
-  await expect(a.getByText('Отмечено: принято')).toBeVisible();
+  await expect(a.getByText('Принято',{exact:true})).toBeVisible();
   await b.getByRole('button',{name:'Действия с отметкой'}).click();
   await b.getByRole('button',{name:'Отменить отметку'}).click();
   await expect(b.getByRole('button',{name:'Принял',exact:true})).toBeVisible();

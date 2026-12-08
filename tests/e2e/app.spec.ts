@@ -27,29 +27,162 @@ test('marks individual events from the same time and persists after reload',asyn
  await page.goto(address);
  const a=page.getByRole('article').filter({hasText:'Альфа'}), b=page.getByRole('article').filter({hasText:'Бета'});
  await a.getByRole('button',{name:'Принял',exact:true}).click();
- await expect(a.getByText('Отмечено: принято')).toBeVisible();
+ await expect(a.getByText('Принято',{exact:true})).toBeVisible();
  await expect(b.getByRole('button',{name:'Принял',exact:true})).toBeVisible();
- await page.reload();await expect(a.getByText('Отмечено: принято')).toBeVisible();
+ await page.reload();await expect(a.getByText('Принято',{exact:true})).toBeVisible();
  await a.getByRole('button',{name:'Действия с отметкой'}).click();
  await a.getByRole('button',{name:'Отменить отметку'}).click();await expect(a.getByRole('button',{name:'Принял',exact:true})).toBeVisible();
 });
+test('centers the app icon during loading without hiding existing data on refresh',async({page})=>{
+ await page.setViewportSize({width:320,height:700});
+ let release!:()=>void;
+ let gate=new Promise<void>(resolve=>{release=resolve;});
+ await page.route(/\/api\/(info|day|courses)(?:\?|$)/u,async route=>{await gate;await route.continue().catch(()=>{});});
+ const hold=()=>{gate=new Promise<void>(resolve=>{release=resolve;});};
+ const loading=page.getByRole('status',{name:'Загрузка',exact:true});
+ const icon=loading.locator('img');
+ try{
+  await page.goto(address);
+  await expect(icon).toBeVisible();
+  await expect(icon).toHaveAttribute('src','/icons/tabletochki-192.png');
+  await expect.poll(()=>icon.evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  const box=await icon.boundingBox(), area=await loading.boundingBox();
+  expect(box!.x+box!.width/2).toBeCloseTo(area!.x+area!.width/2,0);
+  expect(box!.y+box!.height/2).toBeCloseTo(area!.y+area!.height/2,0);
+  await expect(icon).not.toHaveCSS('animation-name','none');
+  release();await expect(page.getByRole('heading',{name:'08:00'})).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  for(const name of ['Курсы','История']){
+   hold();await page.getByRole('link',{name,exact:true}).click();
+   await expect(icon).toBeVisible();
+   await page.emulateMedia({reducedMotion:'reduce'});
+   await expect(icon).toHaveCSS('animation-name','none');
+   release();await expect(page.getByRole('heading',{name:'Альфа',exact:true})).toBeVisible();
+   await expect(loading).toHaveCount(0);
+  }
+  hold();
+  const refreshing=page.waitForRequest(req=>req.url().includes('/api/day?'));
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await refreshing;
+  await expect(page.getByRole('heading',{name:'08:00'})).toBeVisible();
+  await expect(loading).toHaveCount(0);
+ }finally{release();}
+});
+test('ignores a stale notification privacy status after saving the toggle',async({page})=>{
+ const endpoint='https://fcm.googleapis.com/fcm/send/testing-browser';
+ db.putSubscription({endpoint,keys:{auth:'demo',p256dh:'demo'},detailed:false},fixed);
+ await page.addInitScript(endpoint=>{
+  const s={endpoint,keys:{auth:'demo',p256dh:'demo'}};
+  PushManager.prototype.getSubscription=async()=>({...s,toJSON:()=>s}) as unknown as PushSubscription;
+ },endpoint);
+ await page.route('**/api/info',async route=>{
+  const response=await route.fetch();await route.fulfill({response,json:{...await response.json(),publicKey:'demo'}});
+ });
+ // This fixture has no push provider; use the real database for the simulated write.
+ await page.route('**/api/push/subscriptions',async route=>{
+  const subscription=route.request().postDataJSON();db.putSubscription(subscription,fixed);
+  await route.fulfill({json:{enabled:true,detailed:db.subscription(endpoint)?.detailed}});
+ });
+ await page.goto(address);
+ await expect.poll(()=>page.evaluate(async()=>Boolean((await navigator.serviceWorker.getRegistration('/'))?.active))).toBe(true);
+ await page.getByRole('link',{name:'Уведомления',exact:true}).click();
+ const control=page.getByRole('checkbox',{name:'Показывать название и дозу'});
+ await expect(control).toBeVisible();await expect(control).not.toBeChecked();
+ let release!:()=>void, held!:()=>void;
+ const gate=new Promise<void>(r=>{release=r;}), started=new Promise<void>(r=>{held=r;});
+ await page.route('**/api/push/status',async route=>{
+  const response=await route.fetch();held();await gate;await route.fulfill({response});
+ },{times:1});
+ try{
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await started;
+  await control.click();await expect(control).toBeChecked();
+  expect(db.subscription(endpoint)?.detailed).toBe(true);
+  const old=page.waitForResponse('**/api/push/status');release();
+  expect((await (await old).json()).detailed).toBe(false);
+  await page.evaluate(()=>new Promise<void>(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
+  await expect(control).toBeChecked();
+ }finally{release();}
+});
+test('keeps the edit icon beside a long course name on a narrow phone',async({page})=>{
+ const name='ОченьДлинноеДемонстрационноеНазваниеКурсаБезПробелов'.repeat(2);
+ db.create({name,length:{kind:'days',count:1},slots:[]});
+ await page.setViewportSize({width:320,height:700});
+ await page.goto(address+'/#/courses');
+ const course=page.getByRole('article').filter({hasText:name});
+ const edit=course.getByRole('button',{name:'Редактировать',exact:true});
+ await expect(edit).toBeVisible();await expect(edit).toHaveText('');
+ const button=await edit.boundingBox(), label=await course.locator('.course-copy').boundingBox();
+ expect(button?.width).toBe(44);expect(button?.height).toBe(44);
+ expect(button!.x).toBeGreaterThanOrEqual(label!.x+label!.width);
+ expect(button!.y).toBeLessThan(label!.y+label!.height);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320);
+ await edit.click();await expect(page.locator('#course-editor')).toBeFocused();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320);
+});
+test('combines course filters and sorts missing dates last on a narrow phone',async({page})=>{
+ const completed={name:'Янтарь',form:'capsule',start:'2026-12-01',length:{kind:'days',count:1},slots:[{id:'dose',time:'09:00',dose:'Тест'}]};
+ const c=db.create(completed);db.revise(c.id,{spec:completed,activate:true,effective:'today',revision:0},fixed-3_600_000);
+ db.create({name:'Дельта',form:'capsule',approvalRequired:true,length:{kind:'months',count:1},slots:[]});
+ db.create({name:'Гамма',form:'tablet',start:'2027-02-01',length:{kind:'months',count:1},slots:[]});
+ await page.setViewportSize({width:320,height:700});
+ await page.goto(address+'/#/courses');
+ await page.getByText('Фильтры и сортировка',{exact:true}).click();
+ const names=page.locator('.course h2');
+ await page.getByRole('combobox',{name:'Статус',exact:true}).selectOption('review');
+ await page.getByRole('combobox',{name:'Форма препарата',exact:true}).selectOption('capsule');
+ await page.getByRole('combobox',{name:'Тип курса',exact:true}).selectOption('months');
+ await expect(names).toHaveText(['Дельта']);
+ await page.getByRole('combobox',{name:'Тип курса',exact:true}).selectOption('days');
+ await expect(page.getByText('Курсы не найдены')).toBeVisible();
+ await page.getByRole('button',{name:'Сбросить'}).click();
+ await page.getByRole('combobox',{name:'Сортировка',exact:true}).selectOption('name-asc');
+ await expect(names).toHaveText(['Альфа','Бета','Гамма','Дельта','Янтарь']);
+ await page.getByRole('combobox',{name:'Сортировка',exact:true}).selectOption('start-desc');
+ await expect(names).toHaveText(['Гамма','Альфа','Бета','Янтарь','Дельта']);
+ await page.getByRole('combobox',{name:'Статус',exact:true}).selectOption('completed');
+ await expect(names).toHaveText(['Янтарь']);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320);
+});
 test('edits an active course through preview and moves only its future slot',async({page})=>{
+ await page.setViewportSize({width:320,height:700});
  await page.goto(address);
  await page.getByRole('link',{name:'Курсы',exact:true}).click();
- await page.getByRole('article').filter({hasText:'Альфа'}).getByRole('link',{name:'Редактировать'}).click();
+ await page.getByRole('article').filter({hasText:'Альфа'}).getByRole('button',{name:'Редактировать'}).click();
  const capsule=page.getByRole('button',{name:'Капсула',exact:true});
  await capsule.click();await expect(capsule).toHaveAttribute('aria-pressed','true');
  await capsule.click();await expect(capsule).toHaveAttribute('aria-pressed','false');
  await capsule.click();
  await page.getByLabel('Время слота 1', {exact:true}).fill('09:00');
  await page.getByLabel('Когда применить').selectOption('today');
- await page.getByRole('button',{name:'Предпросмотр'}).click();
- await expect(page.getByRole('region',{name:'Предпросмотр изменений'}).getByText(/09:00/).first()).toBeVisible();
- await page.getByRole('button',{name:'Сохранить расписание'}).click();
+ const toolbar=page.getByRole('group',{name:'Действия редактора'});
+ const peek=toolbar.getByRole('button',{name:'Предпросмотр'}), save=toolbar.getByRole('button',{name:'Сохранить'});
+ await expect(save).toHaveText('');
+ const dialog=page.getByRole('dialog',{name:'Предпросмотр изменений'});
+ await peek.click();await expect(dialog.getByText(/09:00/).first()).toBeVisible();
+ await page.keyboard.press('Escape');await expect(dialog).toBeHidden();await expect(peek).toBeFocused();
+ await save.click();await expect(dialog).toBeVisible();
+ const sheet=await dialog.boundingBox();
+ expect(sheet!.x).toBeGreaterThanOrEqual(0);expect(sheet!.x+sheet!.width).toBeLessThanOrEqual(320);
+ expect(sheet!.y+sheet!.height).toBeCloseTo(700,0);
+ expect(db.day(date).map(e=>e.time)).toEqual(['08:00','08:00']);
+ await dialog.getByRole('button',{name:'Сохранить расписание'}).click();
+ await expect(dialog).toBeHidden();
  await page.getByRole('link',{name:'Сегодня',exact:true}).click();
  await expect(page.getByRole('heading',{name:'09:00'})).toBeVisible();
  await expect(page.getByRole('article').filter({hasText:'Альфа'}).getByRole('img',{name:'Капсула'})).toBeVisible();
  await expect(page.getByRole('heading',{name:'08:00'})).toBeVisible();
+});
+test('saves an inactive draft directly from the editor toolbar',async({page})=>{
+ db.create({name:'Демо черновик',length:{kind:'days',count:1},slots:[]});
+ await page.goto(address+'/#/courses');
+ await page.getByRole('article').filter({hasText:'Демо черновик'}).getByRole('button',{name:'Редактировать'}).click();
+ const editor=page.locator('#course-editor');
+ await editor.getByRole('textbox',{name:'Название',exact:true}).fill('Переименованный черновик');
+ await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await expect(editor).toBeHidden();
+ await expect(page.getByRole('dialog')).toHaveCount(0);
+ await expect(page.getByRole('heading',{name:'Переименованный черновик'})).toBeVisible();
+ expect(db.list().find(c=>c.spec.name==='Переименованный черновик')?.active).toBe(false);
 });
 test('serves the linked manifest, activates the real service worker and never prompts on load',async({page,context})=>{
  await page.addInitScript(()=>{
@@ -89,11 +222,34 @@ test('shows compact icon controls and reveals skip only after the appointment',a
  await page.clock.fastForward(7_000);
  await expect(a.getByRole('button',{name:'Пропустил'})).toBeVisible();
  await take.click();
- await expect(a.getByText('Отмечено: принято')).toBeVisible();
+ await expect(a.getByText('Принято',{exact:true})).toBeVisible();
  await expect(a.getByRole('button',{name:'Отменить отметку'})).toBeHidden();
  await a.getByRole('button',{name:'Действия с отметкой'}).click();
  await a.getByRole('button',{name:'Отменить отметку'}).click();
  await expect(take).toBeFocused();
+});
+test('keeps short status badges beside the menu regardless of dose length',async({page})=>{
+ const entries=[['Гамма','tablet','Тест','taken','Принято'],['Дельта','injection','Длинная тестовая инструкция '.repeat(5),'taken','Введено'],['Эпсилон','tablet','Демо','skipped','Пропущено']] as const;
+ for(const [name,form,dose,status] of entries){
+  const spec={name,form,start:date,length:{kind:'days',count:1},slots:[{id:'dose',time:'08:00',dose}]};
+  const c=db.create(spec);db.revise(c.id,{spec,activate:true,effective:'today',revision:0},fixed-3_600_000);
+  const row=db.day(date).find(e=>e.courseId===c.id)!;db.mark(row.id,status,row.at+1,row);
+ }
+ await page.setViewportSize({width:320,height:700});
+ await page.goto(address);
+ let right:number|undefined;
+ for(const [name,,,,label] of entries){
+  const row=page.getByRole('article').filter({hasText:name});
+  const badge=row.locator('.intake-status');
+  await expect(badge).toHaveText(label);
+  await expect(badge.locator('svg')).toHaveCount(1);
+  const bounds=await badge.boundingBox(), menu=await row.getByRole('button',{name:'Действия с отметкой'}).boundingBox();
+  expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(menu!.x);
+  expect(bounds!.y+bounds!.height/2).toBeCloseTo(menu!.y+menu!.height/2,0);
+  if(right===undefined)right=bounds!.x+bounds!.width;
+  else expect(bounds!.x+bounds!.width).toBeCloseTo(right,0);
+ }
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320);
 });
 test('focus during a stale GET queues a fresh GET and does not expose stale actions',async({page,context})=>{
  await page.goto(address);
@@ -122,14 +278,14 @@ test('focus during a stale GET queues a fresh GET and does not expose stale acti
   await b.goto(address);
   const updated=b.getByRole('article').filter({hasText:'Альфа'});
   await updated.getByRole('button',{name:'Принял',exact:true}).click();
-  await expect(updated.getByText('Отмечено: принято')).toBeVisible();
+  await expect(updated.getByText('Принято',{exact:true})).toBeVisible();
   await page.bringToFront();
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   allowFirst();
   await expect.poll(()=>followup).toBe(2);
   await expect(a.getByRole('button',{name:'Принял',exact:true})).toBeDisabled();
   allowFollowup();
-  await expect(a.getByText('Отмечено: принято')).toBeVisible();
+  await expect(a.getByText('Принято',{exact:true})).toBeVisible();
   await b.close();
  }finally{allowFirst();allowFollowup();}
 });

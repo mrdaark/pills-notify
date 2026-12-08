@@ -8,7 +8,7 @@ export const endpoint=z.url().max(5120).refine(raw=>{
  return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&!u.hash&&allow.includes(u.hostname)&&u.pathname!=='/';
 },'Сервис доставки этого браузера недоступен.');
 const base64url=/^[\w-]+$/;
-export const pushSchema=z.object({endpoint,keys:z.object({auth:z.string().length(22).regex(base64url).refine(s=>Buffer.from(s,'base64url').length===16),p256dh:z.string().length(87).regex(base64url).refine(s=>{const b=Buffer.from(s,'base64url');return b.length===65&&b[0]===4;})})});
+export const pushSchema=z.object({endpoint,detailed:z.boolean().default(false),keys:z.object({auth:z.string().length(22).regex(base64url).refine(s=>Buffer.from(s,'base64url').length===16),p256dh:z.string().length(87).regex(base64url).refine(s=>{const b=Buffer.from(s,'base64url');return b.length===65&&b[0]===4;})})});
 export function pushConfig(env=process.env):{publicKey:string;send?:Sender}{
  const {VAPID_PUBLIC_KEY:publicKey,VAPID_PRIVATE_KEY:privateKey,VAPID_SUBJECT:subject}=env;
  if(!publicKey&&!privateKey&&!subject)return {publicKey:''};

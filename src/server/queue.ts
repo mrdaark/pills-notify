@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto';
 import type { PushSubscription } from 'web-push';
 import { localDate, plusDays } from '../schedule.js';
 import { diagnosticsWindow, readTimestamp, setTimestamp } from './diagnostics.js';
 import { Store, type Event } from './store.js';
 
 const WINDOW = 10 * 60_000;
-type Payload = { tag: string; date: string; test?: true };
+type Payload = { tag: string; date: string; test?: true; demoAction?: true; dose?: { name: string; instructions: string; time: string; injection: boolean; token?: string } };
 export type Sender = (subscription: PushSubscription, payload: Payload, ttl: number) => Promise<unknown>;
 export type DeliveryNotice = { reason: 'expired' | 'removed' | 'failed' | 'retry'; code: number };
 type Report = (info: DeliveryNotice) => void;
@@ -109,6 +110,7 @@ export async function pump(db: Store, now: number, send: Sender, clock: () => nu
     db.raw.prepare('DELETE FROM jobs WHERE day<?').run(plusDays(today, -7));
     db.raw.prepare('DELETE FROM deliveries WHERE day<?').run(plusDays(today, -7));
     db.raw.prepare('DELETE FROM push_failures WHERE failed_at<?').run(now - diagnosticsWindow);
+    db.raw.prepare('DELETE FROM push_actions WHERE expires_at<=?').run(now);
     return failed;
   }).immediate();
   for (let i = 0; i < expiredCount; i++) report({ reason: 'expired', code: 0 });
@@ -135,10 +137,52 @@ export async function pump(db: Store, now: number, send: Sender, clock: () => nu
       return { sub, events, job };
     }).immediate();
     if (!context) continue;
-    progress();
     const { sub, events, job } = context;
+    const record = db.raw.transaction((sent: Event[]) => {
+      setTimestamp(db.raw, 'last_successful_push', clock());
+      if (!db.subscription(job.endpoint)) return;
+      const insert = db.raw.prepare('INSERT OR IGNORE INTO deliveries VALUES (?,?,?)');
+      for (const e of sent) insert.run(job.endpoint, e.id, e.date);
+    });
     try {
-      await send(sub, { tag: `intake-${job.day}-${events[0].time}`, date: job.day }, Math.floor((deadline - atNow) / 1000));
+      if (sub.detailed) {
+        // Send one encrypted payload per occurrence, so a button never marks a group.
+        // Persist each acceptance before sending the next, preserving partial successes on retries.
+        for (const planned of events) {
+          const sentAt=clock();
+          if(sentAt>=deadline) break;
+          const current=db.raw.transaction(()=>{
+            const device=db.subscription(job.endpoint);
+            if(!device?.detailed)return null;
+            const row=dueForJob(job,db.day(job.day)).find(e=>e.id===planned.id&&e.version===planned.version&&e.markRevision===planned.markRevision);
+            if(!row)return undefined;
+            const instructions=row.dose.trim();
+            const fits=Array.from(instructions).length<=280;
+            const token=fits?db.issuePushAction(job.endpoint,row,sentAt):undefined;
+            return {device,row,instructions:fits?instructions:'Открой расписание, чтобы прочитать инструкцию.',token};
+          }).immediate();
+          if(current===null)break;
+          if(!current)continue;
+          const {device,row,instructions,token}=current;
+          const key=createHash('sha256').update(row.id).digest('hex').slice(0,40);
+          progress();
+          try {
+            await send(device,{tag:`dose-${key}`,date:job.day,dose:{name:row.name,instructions,time:row.time,injection:row.injection,...(token?{token}:{})}},Math.floor((deadline-sentAt)/1000));
+          } catch (error) {
+            const code=status(error), failedAt=clock();
+            // Honor explicit provider backoff and terminal endpoint errors. An isolated
+            // transient failure need not starve other occurrences in the same slot.
+            if (!(code===0 || code===408 || code>=500) || retryAfter(error,failedAt)>failedAt) throw error;
+            report({reason:'retry',code});
+            continue;
+          }
+          record.immediate([row]);
+        }
+      } else {
+        progress();
+        await send(sub, { tag: `intake-${job.day}-${events[0].time}`, date: job.day }, Math.floor((deadline - atNow) / 1000));
+        record.immediate(events);
+      }
     } catch (error) {
       const code = status(error);
       const finishedAt = clock();
@@ -162,11 +206,10 @@ export async function pump(db: Store, now: number, send: Sender, clock: () => nu
       continue;
     }
     db.raw.transaction(() => {
-      setTimestamp(db.raw, 'last_successful_push', clock());
       if (!db.subscription(job.endpoint)) return;
-      const insert = db.raw.prepare('INSERT OR IGNORE INTO deliveries VALUES (?,?,?)');
-      for (const e of events) insert.run(job.endpoint, e.id, e.date);
-      setState.run('done', job.endpoint, job.day, job.at);
+      // A schedule/preference change may leave an occurrence for the next scan.
+      if(!dueForJob(job,db.day(job.day)).length)
+        setState.run('done', job.endpoint, job.day, job.at);
     }).immediate();
   }
 }

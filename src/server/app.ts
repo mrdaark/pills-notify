@@ -22,10 +22,15 @@ export function app(store:Store,o:Options){
   return createHmac('sha256',previewKey).update(proof).digest('hex');
  }
  const testAfter=new Map<string,number>();
+ const takeAction='/api/push/action/take';
  server.addHook('onRequest',async (req,reply)=>{
   reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff')
    .header('Referrer-Policy','no-referrer').header('X-Frame-Options','DENY')
    .header('Content-Security-Policy',"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'; img-src 'self' data:");
+  if(req.method==='POST'&&req.routeOptions.url===takeAction){
+   if(req.headers.origin!==o.origin)return reply.code(403).send({error:'Источник запроса не совпадает с адресом приложения.'});
+   return;
+  }
   const auth=req.headers.authorization;
   const token=auth?.match(/^Basic ([A-Za-z0-9+/=]+)$/i)?.[1];
   if(!token||!timingSafeEqual(expected,digest(Buffer.from(token,'base64').toString('utf8'))))
@@ -68,13 +73,21 @@ export function app(store:Store,o:Options){
   const {status,...expected}=z.object({status:z.enum(['taken','skipped']).nullable(),version:z.number().int().nonnegative(),markRevision:z.number().int().nonnegative()}).parse(req.body);
   return store.mark(param(req.params),status,clock(),expected);
  });
+ server.post(takeAction,{bodyLimit:1024},async(req,reply)=>{
+  const {token}=z.strictObject({token:z.string().regex(/^[A-Za-z0-9_-]{43}$/u)}).parse(req.body);
+  if(!store.takeFromPush(token,clock()))return reply.code(409).send({error:'Отметка не применена. Проверь расписание.'});
+  return reply.code(204).send();
+ });
  server.get('/api/push/diagnostics',async()=>pushDiagnostics(store.raw,clock()));
  server.post('/api/push/subscriptions',async(req,reply)=>{
   const s=pushSchema.parse(req.body);
   if(!o.send)return reply.code(503).send({error:'Сервер Web Push пока не настроен.'});
-  store.putSubscription(s,clock());return {enabled:true};
+  store.putSubscription(s,clock());return {enabled:true,detailed:s.detailed};
  });
- server.post('/api/push/status',async req=>({enabled:Boolean(store.subscription(z.object({endpoint}).parse(req.body).endpoint))}));
+ server.post('/api/push/status',async req=>{
+  const sub=store.subscription(z.object({endpoint}).parse(req.body).endpoint);
+  return {enabled:Boolean(sub),detailed:sub?.detailed===true};
+ });
  server.delete('/api/push/subscriptions',async req=>{
   store.removeSubscription(z.object({endpoint}).parse(req.body).endpoint);return {enabled:false};
  });
@@ -85,7 +98,7 @@ export function app(store:Store,o:Options){
   const now=clock();
   if(now<(testAfter.get(url)??0))return reply.code(429).send({error:'Подожди 15 секунд перед повтором.'});
   testAfter.set(url,now+15_000);
-  try {await o.send(sub,{tag:'intake-test',date:localDate(now,store.zone),test:true},60);return {accepted:true};}
+  try {await o.send(sub,{tag:'intake-test',date:localDate(now,store.zone),test:true,...(sub.detailed?{demoAction:true}:{})},60);return {accepted:true};}
   catch(err){if(isGone(err)){store.removeSubscription(url);return reply.code(409).send({error:'Подписка истекла. Подключи уведомления снова.'});}
    return reply.code(502).send({error:'Сервис доставки не принял тестовый пуш.'});}
  });

@@ -34,7 +34,7 @@ it('upgrades a version 1 database without changing active history and gates lega
   } finally {untouched.close();}
   const db=new Store(file,'Europe/Moscow');
   try{
-   expect(db.raw.pragma('user_version',{simple:true})).toBe(5);
+   expect(db.raw.pragma('user_version',{simple:true})).toBe(6);
    const saved=db.day(date)[0];
    expect(saved).toMatchObject({mark:'taken',markRevision:1,dose:'Исходный текст'});
    expect(db.mark(saved.id,null,stamp,{version:1,markRevision:1})).toMatchObject({mark:null,markRevision:2});
