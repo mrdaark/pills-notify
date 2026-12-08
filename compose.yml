@@ -1,5 +1,5 @@
 x-shared: &shared
-  image: medication-pwa:local
+  image: pills-notify:local
   build: .
   init: true
   restart: unless-stopped

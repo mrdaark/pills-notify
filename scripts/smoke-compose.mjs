@@ -10,7 +10,7 @@ const reserve=createServer();
 await new Promise((ok,fail)=>reserve.listen(0,'127.0.0.1',ok).once('error',fail));
 const {port}=reserve.address();
 await new Promise((ok,fail)=>reserve.close(e=>e?fail(e):ok()));
-const project='medication-smoke-'+randomBytes(6).toString('hex');
+const project='pills-notify-smoke-'+randomBytes(6).toString('hex');
 const origin=`http://127.0.0.1:${port}`;
 const password=randomBytes(24).toString('base64url'), {publicKey,privateKey}=webpush.generateVAPIDKeys();
 const env={...process.env,PUBLIC_ORIGIN:origin,APP_PORT:String(port),APP_USER:'smoke',APP_PASSWORD:password,APP_TZ:'Europe/Moscow',VAPID_PUBLIC_KEY:publicKey,VAPID_PRIVATE_KEY:privateKey,VAPID_SUBJECT:'mailto:smoke@example.test'};
