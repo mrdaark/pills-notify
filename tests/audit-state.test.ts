@@ -2,6 +2,7 @@ import {expect,it} from 'vitest';
 import {checkedSpec,occurrences,plusDays} from '../src/schedule.js';
 import {Store} from '../src/server/store.js';
 import {app} from '../src/server/app.js';
+import {sessionHeaders} from './session-fixture.js';
 const start='2027-01-04';
 const stamp=Date.parse(start+'T05:00:00+03:00');
 const origin='https://demo.example.test';
@@ -22,9 +23,9 @@ it('rejects a stale no-mark write after mark/undo even when commands have the sa
  const markedAt=db.day(start)[0].at+1;
  const s=app(db,{origin,user:'test',password,publicKey:'',now:()=>markedAt});
  const id=db.day(start)[0].id;
- const headers={origin,authorization:'Basic '+Buffer.from(`test:${password}`).toString('base64')};
- const save=(status:string|null,markRevision:number,markedAt:number|null)=>s.inject({method:'PUT',url:`/api/intake/${encodeURIComponent(id)}`,headers,payload:{status,version:1,markRevision,markedAt}});
  try{
+  const headers=await sessionHeaders(s,origin,'test',password);
+  const save=(status:string|null,markRevision:number,markedAt:number|null)=>s.inject({method:'PUT',url:`/api/intake/${encodeURIComponent(id)}`,headers,payload:{status,version:1,markRevision,markedAt}});
   const old=await s.inject({method:'PUT',url:`/api/intake/${encodeURIComponent(id)}`,headers,payload:{status:'taken',version:1,markedAt:null}});
   expect(old.statusCode).toBe(409);
   expect(old.json().error).toMatch(/перезагрузи/iu);

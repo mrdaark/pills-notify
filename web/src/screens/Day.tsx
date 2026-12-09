@@ -1,9 +1,10 @@
 import {useEffect,useRef,useState} from 'react';
-import {api,fmt,message,useQuery,type DayCard,type Event,type Info} from '../api.js';
+import {fmt,message,useQuery,useSessionApi,type DayCard,type Event,type Info} from '../api.js';
 import {FormIcon,Icon} from '../Icons.js';
 import {Loading} from '../Loading.js';
 
 export function Day({date,info,history}:{date:string;info:Info;history:boolean}){
+ const api=useSessionApi();
  const day=useQuery<DayCard[]>(`/day?date=${encodeURIComponent(date)}`,true);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[now,setNow]=useState(Date.now);
  const [menu,setMenu]=useState<string|null>(null);

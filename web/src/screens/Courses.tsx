@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {FormIcon,Icon,formNames} from '../Icons.js';
 import {Loading} from '../Loading.js';
-import {api,fmt,message,useQuery,type Course,type Event,type Info,type Preview,type Revision,type Spec} from '../api.js';
+import {fmt,message,useQuery,useSessionApi,type Course,type Event,type Info,type Preview,type Revision,type Spec} from '../api.js';
 
 function blankSlot():Spec['slots'][number]{return {id:crypto.randomUUID(),time:'',dose:''};}
 const mode=(kind:Spec['length']['kind']):Spec['length']=>kind==='days'?{kind,count:1}:kind==='months'?{kind,count:1}:kind==='cycles'?{kind,starts:['','','']}:{kind,date:''};
@@ -25,6 +25,7 @@ function FilterSelect<K extends keyof CourseFilters>({label,value,options,change
 }
 
 export function Courses({info}:{info:Info}){
+ const api=useSessionApi();
  const courses=useQuery<Course[]>('/courses',true);
  const [filters,setFilters]=useState(defaults);
  const setFilter=<K extends keyof CourseFilters>(key:K,value:CourseFilters[K])=>setFilters(f=>({...f,[key]:value}));
@@ -77,6 +78,7 @@ export function Courses({info}:{info:Info}){
 }
 
 function Editor({course,info,close,saved}:{course:Course;info:Info;close:()=>void;saved:()=>void}){
+ const api=useSessionApi();
  const [spec,setSpec]=useState<Spec>(()=>structuredClone(course.spec));
  const [effective,setEffective]=useState<'today'|'tomorrow'>(course.active?'tomorrow':'today');
  const [activate,setActivate]=useState(course.active), [preview,setPreview]=useState<Preview|null>(null);
@@ -131,7 +133,8 @@ function Editor({course,info,close,saved}:{course:Course;info:Info;close:()=>voi
   {spec.slots.map((s,i)=><fieldset key={s.id} className="stack"><legend>Слот {i+1}</legend>
    <div className="grid"><label>Время слота {i+1}<input type="time" required={activate} value={s.time} onChange={e=>slot(i,{time:e.target.value})}/></label>
    <label>Доза и указания<textarea required={activate} value={s.dose} maxLength={800} onChange={e=>slot(i,{dose:e.target.value})}/></label></div>
-   <details open={s.fromDay!==undefined||s.throughDay!==undefined||s.oddDose!==undefined||undefined}><summary>Фаза и доза по нечётным числам</summary><div className="grid extra">
+   {s.phaseReviewRequired&&<p className="notice">Сверь исходную инструкцию и укажи границы фазы.</p>}
+   <details open={s.phaseReviewRequired||s.fromDay!==undefined||s.throughDay!==undefined||s.oddDose!==undefined||undefined}><summary>Фаза и доза по нечётным числам</summary><div className="grid extra">
     <label>С дня<input type="number" min="1" max="1500" value={s.fromDay??''} onChange={e=>slot(i,{fromDay:e.target.value?Number(e.target.value):undefined})}/></label>
     <label>По день включительно<input type="number" min="1" max="1500" value={s.throughDay??''} onChange={e=>slot(i,{throughDay:e.target.value?Number(e.target.value):undefined})}/></label>
     <label>Доза по нечётным числам<textarea maxLength={800} value={s.oddDose??''} onChange={e=>slot(i,{oddDose:e.target.value||undefined})}/></label>

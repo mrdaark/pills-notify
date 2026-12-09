@@ -2,6 +2,7 @@ import {expect,test} from '@playwright/test';
 import type { AddressInfo } from 'node:net';
 import {app} from '../../src/server/app.js';
 import {Store} from '../../src/server/store.js';
+import {login} from './session-fixture.js';
 const day='2027-01-04';
 const now=Date.parse(day+'T05:00:00+03:00');
 const pw='synthetic-sync-verification';
@@ -17,8 +18,9 @@ test('refreshes a second tab on focus, visibility, reconnect and the visible pol
  const address=`http://127.0.0.1:${port}`;
  const server=app(db,{origin:address,user:'tester',password:pw,publicKey:'',staticRoot:'web/dist',now:()=>now});
  await server.listen({port,host:'127.0.0.1'});
- const context=await browser.newContext({httpCredentials:{username:'tester',password:pw}});
+ const context=await browser.newContext();
  try{
+  await login(context,address,'tester',pw);
   const a=await context.newPage(), b=await context.newPage();
   await a.clock.install({time:now});
   await a.goto(address); await expect(a.getByText('Первая доза')).toBeVisible();

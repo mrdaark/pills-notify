@@ -36,7 +36,7 @@ export class Store {
     this.raw.pragma('foreign_keys = ON');
     this.raw.transaction(()=>{
       const version=this.raw.pragma('user_version',{simple:true});
-      const migrations=['001_initial.sql','002_mark_revisions.sql','003_push_diagnostics.sql','004_review_imported_drafts.sql','005_missed_push_and_import_review.sql','006_push_actions.sql'];
+      const migrations=['001_initial.sql','002_mark_revisions.sql','003_push_diagnostics.sql','004_review_imported_drafts.sql','005_missed_push_and_import_review.sql','006_push_actions.sql','007_push_rejections.sql','008_auth_sessions.sql'];
       if(typeof version!=='number'||version<0||version>migrations.length)throw new Error('Unsupported database schema');
       for(let i=version;i<migrations.length;i++){
        this.raw.exec(readFileSync(resolve('migrations',migrations[i]),'utf8'));

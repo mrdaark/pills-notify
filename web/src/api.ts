@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {createContext,useCallback,useContext,useEffect,useRef,useState} from 'react';
 import type {Course,DayCard,Event,Revision} from '../../src/server/store.js';
 export type {Course,DayCard,Event,Revision};
 export type {Spec} from '../../src/schedule.js';
@@ -6,12 +6,23 @@ export type Info={today:string;zone:string;publicKey:string};
 export type Preview={effectiveDate:string;lastDate:string|null;before:Event[];after:Event[];alreadySent:boolean;replacesFuture:boolean;previewToken:string};
 export const message=(e:unknown)=>e instanceof Error?e.message:'Не удалось выполнить действие.';
 export const fmt=(d:string)=>new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeZone:'UTC'}).format(new Date(`${d}T12:00:00Z`));
+export class ApiError extends Error{
+ constructor(readonly status:number,text:string){super(text);}
+}
 export async function api<T>(url:string,method='GET',body?:unknown,signal?:AbortSignal):Promise<T>{
- const r=await fetch('/api'+url,{method,signal,credentials:'same-origin',cache:'no-store',...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
- if(!r.ok){const p=await r.json().catch(()=>({})); throw new Error(p.error||`Сервер ответил ${r.status}.`);}
+ const r=await fetch('/api'+url,{method,signal,mode:'same-origin',credentials:'same-origin',cache:'no-store',redirect:'error',...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+ if(!r.ok){const p=await r.json().catch(()=>null);throw new ApiError(r.status,typeof p?.error==='string'?p.error:`Сервер ответил ${r.status}.`);}
+ if(r.status===204)return undefined as T;
  return r.json() as Promise<T>;
 }
+export const SessionApi=createContext<typeof api|null>(null);
+export function useSessionApi(){
+ const request=useContext(SessionApi);
+ if(!request)throw new Error('Protected API requires a session scope.');
+ return request;
+}
 export function useQuery<T>(path: string, live = false) {
+  const request = useSessionApi();
   const [step, next] = useState(0);
   const [result, setResult] = useState<{ path: string; value: T; updatedAt: number } | null>(null);
   const [error, setError] = useState('');
@@ -40,7 +51,7 @@ export function useQuery<T>(path: string, live = false) {
     }, 45_000);
     setError('');
     setLoading(true);
-    void api<T>(path, 'GET', undefined, abort.signal)
+    void request<T>(path, 'GET', undefined, abort.signal)
       .then(value => {
         if (!abort.signal.aborted && !refreshPending.current) setResult({ path, value, updatedAt: Date.now() });
       })
@@ -61,7 +72,7 @@ export function useQuery<T>(path: string, live = false) {
       refreshPending.current = false;
       abort.abort();
     };
-  }, [path, step, reload]);
+  }, [path, step, reload, request]);
 
   useEffect(() => {
     if (!live) return;

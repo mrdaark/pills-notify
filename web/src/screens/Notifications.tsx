@@ -1,5 +1,5 @@
-import {useEffect,useRef,useState} from 'react';
-import {api,message,useQuery,type Info} from '../api.js';
+import {useCallback,useEffect,useRef,useState} from 'react';
+import {message,useQuery,useSessionApi,type Info} from '../api.js';
 const supported='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window&&window.isSecureContext;
 function keyBytes(key:string){const s=key.replace(/-/g,'+').replace(/_/g,'/');const str=atob(s.padEnd(Math.ceil(s.length/4)*4,'='));return Uint8Array.from(str,c=>c.charCodeAt(0));}
 async function worker(){
@@ -8,40 +8,52 @@ async function worker(){
  throw new Error('Service Worker не готов. Обнови приложение и повтори.');
 }
 export function Notifications({info}:{info:Info}){
- const [sub,setSub]=useState<PushSubscription|null>(null),[enabled,setEnabled]=useState(false),[detailed,setDetailed]=useState(false),[permission,setPermission]=useState<NotificationPermission>(supported?Notification.permission:'denied');
+ const api=useSessionApi();
+ const [sub,setSub]=useState<PushSubscription|null>(null),[enabled,setEnabled]=useState(false),[detailed,setDetailed]=useState<boolean|null>(false),[permission,setPermission]=useState<NotificationPermission>(supported?Notification.permission:'denied');
  const diagnostics=useQuery<{workerLastSeen:string|null;lastSuccessfulPush:string|null;pendingJobs:number;failedJobs24h:number;missedJobs24h:number;activeSubscriptions:number}>('/push/diagnostics',true);
- const [pending,setPending]=useState(false),[error,setError]=useState(''),[feedback,setFeedback]=useState('');
+ const [pending,setPending]=useState(false),[error,setError]=useState(''),[feedback,setFeedback]=useState(''),[statusError,setStatusError]=useState('');
  const statusVersion=useRef(0), saving=useRef(false);
  function startAction(){
   if(saving.current)return false;
   saving.current=true;++statusVersion.current;
-  setPending(true);setError('');setFeedback('');
+  setPending(true);setError('');setFeedback('');setStatusError('');
   return true;
  }
  function finishAction(){saving.current=false;setPending(false);}
+ const refresh=useCallback(async (afterSave?:{subscription:PushSubscription;requested:boolean})=>{
+  if(saving.current)return;
+  const version=++statusVersion.current;
+  try {
+   let s=afterSave?.subscription??null;
+   if(!s){
+    const registration=await navigator.serviceWorker.getRegistration('/');
+    s=await registration?.pushManager.getSubscription()??null;
+   }
+   const state=s?await api<{enabled:boolean;detailed:boolean}>('/push/status','POST',{endpoint:s.endpoint}):{enabled:false,detailed:false};
+   if(version!==statusVersion.current)return;
+   setSub(s);setEnabled(state.enabled);setDetailed(state.detailed);setPermission(Notification.permission);
+   setStatusError(afterSave&&(!state.enabled||state.detailed!==afterSave.requested)?'Сервер не подтвердил изменение настройки приватности.':'');
+  }catch(e){if(version===statusVersion.current)setStatusError(message(e));}
+ },[api]);
  useEffect(()=>{
   if(!supported)return;
-  let ignore=false;
-  const refresh=async()=>{
-   if(saving.current)return;
-   const version=++statusVersion.current;
-   const current=()=>!ignore&&version===statusVersion.current;
-   try {
-    const r=await navigator.serviceWorker.getRegistration('/');
-    const s=await r?.pushManager.getSubscription()??null;
-    const state=s?await api<{enabled:boolean;detailed:boolean}>('/push/status','POST',{endpoint:s.endpoint}):{enabled:false,detailed:false};
-    if(current()){setSub(s);setEnabled(state.enabled);setDetailed(state.detailed);setPermission(Notification.permission);}
-   }catch(e){if(current())setError(message(e));}
-  };
-  void refresh();window.addEventListener('focus',refresh);
-  return ()=>{ignore=true;window.removeEventListener('focus',refresh);};
- },[]);
+  const sync=()=>void refresh();
+  sync();window.addEventListener('focus',sync);window.addEventListener('online',sync);
+  return ()=>{++statusVersion.current;window.removeEventListener('focus',sync);window.removeEventListener('online',sync);};
+ },[refresh]);
  async function changeDetails(value:boolean){
-  if(!sub||!enabled||!startAction())return;
+  if(!sub||!enabled||detailed===null||!startAction())return;
+  const version=statusVersion.current;
   try {
    const saved=await api<{detailed:boolean}>('/push/subscriptions','POST',{...sub.toJSON(),detailed:value});
    setDetailed(saved.detailed);
-  }catch(e){setError(message(e));}finally{finishAction();}
+   return;
+  }catch{
+   if(version!==statusVersion.current)return;
+   // The server might have committed before the response was lost.
+   setDetailed(null);
+  }finally{finishAction();}
+  void refresh({subscription:sub,requested:value});
  }
  async function run(action:'enable'|'disable'|'test'){
   if(!startAction())return;
@@ -75,7 +87,9 @@ export function Notifications({info}:{info:Info}){
     <div className="actions">{enabled?<><button className="primary" disabled={pending||!info.publicKey} onClick={()=>void run('test')}>Тестовый пуш</button><button disabled={pending} onClick={()=>void run('disable')}>Отключить</button></>:<button className="primary" disabled={pending||!info.publicKey||permission==='denied'} onClick={()=>void run('enable')}>Включить уведомления</button>}</div>
    </>}
    {error&&<p role="alert" className="notice error">{error}</p>}{feedback&&<p role="status" className="notice">{feedback}</p>}
-   {enabled&&<label className="check"><input type="checkbox" checked={detailed} disabled={pending||!sub||!info.publicKey} onChange={e=>void changeDetails(e.target.checked)}/> Показывать название и дозу</label>}
+   {statusError&&detailed!==null&&<p role="alert" className="notice error">{statusError}</p>}
+   {enabled&&<label className="check"><input type="checkbox" checked={detailed===true} ref={input=>{if(input)input.indeterminate=detailed===null;}} disabled={pending||detailed===null||!sub||!info.publicKey} aria-describedby={detailed===null?'push-privacy-unknown':undefined} onChange={e=>void changeDetails(e.target.checked)}/> Показывать название и дозу</label>}
+   {enabled&&detailed===null&&<div className="notice"><p id="push-privacy-unknown" role="status">Не удалось подтвердить настройку приватности.</p><button disabled={pending} onClick={()=>void refresh()}>Проверить настройку</button></div>}
    <p className="muted">Подробные уведомления показывают название и дозу на экране блокировки. Для коротких инструкций доступна кнопка «Принял», для длинных нужно открыть расписание. Без этой настройки текст остаётся нейтральным.</p>
    <p className="muted small">Доставка и отображение кнопки зависят от браузера, сети и настроек Android.</p>
    <p className="muted">Для установки открой меню Chrome и выбери «Установить приложение» или «Добавить на главный экран».</p>

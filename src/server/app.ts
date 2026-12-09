@@ -1,4 +1,4 @@
-import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {resolve} from 'node:path';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
@@ -8,13 +8,16 @@ import {Conflict,NotFound,Store,type Revision} from './store.js';
 import {isGone,type Sender} from './queue.js';
 import {endpoint,pushSchema} from './push.js';
 import {pushDiagnostics} from './diagnostics.js';
+import {sessions} from './sessions.js';
 
 type Options={origin:string;user:string;password:string;publicKey:string;send?:Sender;staticRoot?:string;now?:()=>number};
-const digest=(token:string)=>createHash('sha256').update(token).digest();
+const publicAssets=/^\/(?:index\.html|sw\.js|manifest\.webmanifest|(?:assets|icons)\/[^?#]+)?$/u;
+const loginData=z.strictObject({username:z.string().min(1).max(1024),password:z.string().min(1).max(8192),remember:z.boolean()});
 const revision=z.object({spec:z.record(z.string(),z.unknown()),activate:z.boolean(),revision:z.number().int().nonnegative(),effective:z.enum(['today','tomorrow'])});
 export function app(store:Store,o:Options){
  const server=Fastify({bodyLimit:64*1024,logger:false});
- const expected=digest(`${o.user}:${o.password}`), clock=o.now??Date.now;
+ const auth=sessions(store.raw,o), clock=o.now??Date.now;
+ const info=()=>({zone:store.zone,today:localDate(clock(),store.zone),publicKey:o.publicKey});
  const previewKey=randomBytes(32);
  function signPreview(id:string,p:Revision,preview:ReturnType<Store['preview']>){
   // eligibleFrom is an internal dispatch timestamp, not a displayed difference.
@@ -22,20 +25,18 @@ export function app(store:Store,o:Options){
   return createHmac('sha256',previewKey).update(proof).digest('hex');
  }
  const testAfter=new Map<string,number>();
- const takeAction='/api/push/action/take';
+ const takeAction='/api/push/action/take', login='/api/auth/login', logout='/api/auth/logout';
  server.addHook('onRequest',async (req,reply)=>{
   reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff')
    .header('Referrer-Policy','no-referrer').header('X-Frame-Options','DENY')
    .header('Content-Security-Policy',"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'; img-src 'self' data:");
-  if(req.method==='POST'&&req.routeOptions.url===takeAction){
-   if(req.headers.origin!==o.origin)return reply.code(403).send({error:'Источник запроса не совпадает с адресом приложения.'});
-   return;
-  }
-  const auth=req.headers.authorization;
-  const token=auth?.match(/^Basic ([A-Za-z0-9+/=]+)$/i)?.[1];
-  if(!token||!timingSafeEqual(expected,digest(Buffer.from(token,'base64').toString('utf8'))))
-   return reply.header('WWW-Authenticate','Basic realm="Medication", charset="UTF-8"').code(401).send({error:'Требуется вход.'});
-  if(!['GET','HEAD','OPTIONS'].includes(req.method)&&req.headers.origin!==o.origin)
+  const read=req.method==='GET'||req.method==='HEAD';
+  const route=req.routeOptions.url;
+  // Public assets are matched only on the static plugin route, never on a private API route.
+  if(read&&route==='/*'&&publicAssets.test(req.url.split('?')[0]))return;
+  const publicPost=req.method==='POST'&&(route===takeAction||route===login||route===logout);
+  if(!publicPost&&!auth.authorized(req.headers.cookie,clock()))return reply.code(401).send({error:'Требуется вход.'});
+  if(!read&&req.method!=='OPTIONS'&&req.headers.origin!==o.origin)
    return reply.code(403).send({error:'Источник запроса не совпадает с адресом приложения.'});
  });
  server.setErrorHandler((err,request,reply)=>{
@@ -49,7 +50,15 @@ export function app(store:Store,o:Options){
   return reply.code(500).send({error:'Ошибка сервера.'});
  });
  const param=(v:unknown)=>z.object({id:z.string().min(1).max(200)}).parse(v).id;
- server.get('/api/info', async()=>({zone:store.zone,today:localDate(clock(),store.zone),publicKey:o.publicKey}));
+ server.post(login,{bodyLimit:16*1024},async(req,reply)=>{
+  const outcome=auth.login(loginData.parse(req.body),req.headers.cookie,clock());
+  if(outcome.kind==='limited')return reply.header('Retry-After',outcome.retry).code(429).send({error:'Слишком много попыток. Попробуй позже.'});
+  if(outcome.kind==='stale')return reply.code(503).send({error:'Настройки входа изменились. Попробуй позже.'});
+  if(outcome.kind==='invalid')return reply.code(401).send({error:'Неверное имя пользователя или пароль.'});
+  return reply.header('Set-Cookie',outcome.cookie).send(info());
+ });
+ server.post(logout,async(req,reply)=>reply.header('Set-Cookie',auth.logout(req.headers.cookie)).code(204).send());
+ server.get('/api/info', async()=>info());
  server.get('/api/day', async req=>store.dayCards(z.object({date}).parse(req.query).date,clock()));
  server.get('/api/courses',async()=>store.list(clock()));
  server.post('/api/courses',async(req,reply)=>reply.code(201).send(store.create(req.body)));

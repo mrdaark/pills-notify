@@ -41,17 +41,22 @@ const dueAtDeadline = (e: Event) => e.eligibleFrom <= e.at && (e.markedAt === nu
 // commit together; a restart never replays or double-counts the missed deliveries.
 function countUnqueuedMisses(db: Store, now: number, today: string, subscribers: Subscriber[], events: (day: string) => Event[]) {
   const previous = readTimestamp(db.raw, 'worker_last_scan') ?? readTimestamp(db.raw, 'worker_last_seen');
-  if (previous !== null && previous < now && subscribers.length) {
-    const from = Math.max(previous, now - diagnosticsWindow);
+  if ((previous === null || previous < now) && subscribers.length) {
+    const floor = now - diagnosticsWindow;
+    const from = Math.max(previous ?? floor, floor);
     // Edits can withdraw queued work. If the slot is still due at its deadline
-    // and that job was never requeued, it was effectively absent from the queue.
-    const hasJob = db.raw.prepare("SELECT 1 FROM jobs WHERE endpoint=? AND day=? AND at=? AND state <> 'cancelled'");
+    // and that job was never requeued or counted as a failure, it was effectively absent.
+    const hasJob = db.raw.prepare(`SELECT 1 FROM jobs WHERE endpoint=? AND day=? AND at=?
+      AND (state <> 'cancelled' OR failure_reported=1)`);
     const hasDelivery = db.raw.prepare('SELECT 1 FROM deliveries WHERE endpoint=? AND event_id=?');
     const add = db.raw.prepare('INSERT INTO push_misses (missed_at) VALUES (?)');
     for (let day = localDate(from - WINDOW, db.zone); day <= today; day = plusDays(day, 1)) {
       const grouped = new Map<number, Event[]>();
       for (const e of events(day)) {
         if (e.at + WINDOW <= from || e.at + WINDOW > now || !dueAtDeadline(e)) continue;
+        // Without a scan baseline, do not infer a miss from an undo or replacement
+        // whose earlier mark may have covered the deadline. We only keep the latest mark.
+        if (previous === null && e.markRevision > (e.mark === null ? 0 : 1)) continue;
         const group = grouped.get(e.at) ?? [];
         group.push(e);
         grouped.set(e.at, group);
@@ -72,10 +77,19 @@ export async function pump(db: Store, now: number, send: Sender, clock: () => nu
   const today = localDate(now, db.zone);
   const yesterday = plusDays(today, -1);
   const hasDelivery = db.raw.prepare('SELECT 1 FROM deliveries WHERE endpoint=? AND event_id=?');
+  const hasRejection = db.raw.prepare('SELECT 1 FROM push_rejections WHERE endpoint=? AND event_id=? AND version=? AND mark_revision=?');
+  const hasOutcome = (endpoint: string, e: Event) => hasDelivery.get(endpoint, e.id)
+    || hasRejection.get(endpoint, e.id, e.version, e.markRevision);
   const setState = db.raw.prepare('UPDATE jobs SET state=? WHERE endpoint=? AND day=? AND at=?');
   const insertFailure = db.raw.prepare('INSERT INTO push_failures (failed_at) VALUES (?)');
+  const flagFailure = db.raw.prepare('UPDATE jobs SET failure_reported=1 WHERE endpoint=? AND day=? AND at=? AND failure_reported=0');
+  // Call inside the transaction that records the outcome. A partial failure is
+  // visible immediately but later rejections, expiry or removal don't recount the slot.
+  const recordFailure = (job: Job, at: number) => {
+    if (flagFailure.run(job.endpoint, job.day, job.at).changes) insertFailure.run(at);
+  };
   const dueForJob = (job: Job, events: Event[]) => events.filter(e =>
-    e.at === job.at && eligible(e) && !hasDelivery.get(job.endpoint, e.id),
+    e.at === job.at && eligible(e) && !hasOutcome(job.endpoint, e),
   );
   const expiredCount = db.raw.transaction(() => {
     const endpoints = db.raw.prepare('SELECT endpoint, created FROM subscriptions').all() as Subscriber[];
@@ -97,26 +111,31 @@ export async function pump(db: Store, now: number, send: Sender, clock: () => nu
     for (const e of plan) {
       if (!eligible(e) || e.at + WINDOW <= now) continue;
       for (const sub of endpoints) {
-        if (sub.created <= e.at && !hasDelivery.get(sub.endpoint, e.id)) enqueue.run(sub.endpoint, e.date, e.at);
+        if (sub.created <= e.at && !hasOutcome(sub.endpoint, e)) enqueue.run(sub.endpoint, e.date, e.at);
       }
     }
     let failed = 0;
     const expired = db.raw.prepare("SELECT * FROM jobs WHERE state='pending' AND at<=? ORDER BY day").all(now - WINDOW) as Job[];
     for (const job of expired) {
-      const stillDue = events(job.day).some(e => e.at === job.at && dueAtDeadline(e) && !hasDelivery.get(job.endpoint, e.id));
+      const stillDue = events(job.day).some(e => e.at === job.at && dueAtDeadline(e) && !hasOutcome(job.endpoint, e));
       setState.run(stillDue ? 'failed' : 'cancelled', job.endpoint, job.day, job.at);
-      if (stillDue) { insertFailure.run(job.at + WINDOW); failed++; }
+      if (stillDue) { recordFailure(job, job.at + WINDOW); failed++; }
     }
     db.raw.prepare('DELETE FROM jobs WHERE day<?').run(plusDays(today, -7));
     db.raw.prepare('DELETE FROM deliveries WHERE day<?').run(plusDays(today, -7));
+    db.raw.prepare('DELETE FROM push_rejections WHERE day<?').run(plusDays(today, -7));
     db.raw.prepare('DELETE FROM push_failures WHERE failed_at<?').run(now - diagnosticsWindow);
     db.raw.prepare('DELETE FROM push_actions WHERE expires_at<=?').run(now);
     return failed;
   }).immediate();
   for (let i = 0; i < expiredCount; i++) report({ reason: 'expired', code: 0 });
 
+  const insertRejection = db.raw.prepare(`INSERT OR IGNORE INTO push_rejections (endpoint,event_id,version,mark_revision,day)
+    SELECT endpoint,?,?,?,? FROM subscriptions WHERE endpoint=? AND created<=?`);
+  const deleteAction = db.raw.prepare('DELETE FROM push_actions WHERE token_hash=?');
+  const defer = db.raw.prepare('UPDATE jobs SET next_at=max(next_at, ?) WHERE endpoint=? AND day=? AND at=?');
   const jobs = db.raw.prepare("SELECT * FROM jobs WHERE state='pending' AND at<=? AND next_at<=? ORDER BY at").all(now, now) as Job[];
-  for (const candidate of jobs) {
+  slots: for (const candidate of jobs) {
     const atNow = clock();
     const deadline = candidate.at + WINDOW;
     if (atNow >= deadline) continue;
@@ -170,9 +189,28 @@ export async function pump(db: Store, now: number, send: Sender, clock: () => nu
             await send(device,{tag:`dose-${key}`,date:job.day,dose:{name:row.name,instructions,time:row.time,injection:row.injection,...(token?{token}:{})}},Math.floor((deadline-sentAt)/1000));
           } catch (error) {
             const code=status(error), failedAt=clock();
-            // Honor explicit provider backoff and terminal endpoint errors. An isolated
-            // transient failure need not starve other occurrences in the same slot.
-            if (!(code===0 || code===408 || code>=500) || retryAfter(error,failedAt)>failedAt) throw error;
+            const retryAt = retryAfter(error, failedAt);
+            const backoff = retryAt > failedAt;
+            // Only 413 unambiguously rejects this message rather than the subscription.
+            // A future Retry-After makes even a 413 temporary.
+            if (code === 413) {
+              if (backoff) {
+                defer.run(Math.min(deadline, retryAt), job.endpoint, job.day, job.at);
+                report({ reason: 'retry', code });
+                continue slots;
+              }
+              db.raw.transaction(() => {
+                if (insertRejection.run(row.id, row.version, row.markRevision, row.date, job.endpoint, row.at).changes) {
+                  recordFailure(job, failedAt);
+                }
+                if (token) deleteAction.run(createHash('sha256').update(token).digest());
+              }).immediate();
+              report({ reason: 'failed', code });
+              continue;
+            }
+            // Honor provider backoff and endpoint errors. Isolated transient failures
+            // need not starve other occurrences in the same slot.
+            if (!(code===0 || code===408 || code>=500) || backoff) throw error;
             report({reason:'retry',code});
             continue;
           }
@@ -186,20 +224,19 @@ export async function pump(db: Store, now: number, send: Sender, clock: () => nu
     } catch (error) {
       const code = status(error);
       const finishedAt = clock();
+      const retryAt = retryAfter(error, finishedAt);
       let reason: DeliveryNotice['reason'];
       if (isGone(error)) {
-        db.raw.transaction(() => { insertFailure.run(finishedAt); db.removeSubscription(job.endpoint); }).immediate();
+        db.raw.transaction(() => { recordFailure(job, finishedAt); db.removeSubscription(job.endpoint); }).immediate();
         reason = 'removed';
-      } else if (code >= 400 && code < 500 && code !== 408 && code !== 429) {
+      } else if (code >= 400 && code < 500 && code !== 408 && code !== 429 && !(code === 413 && retryAt > finishedAt)) {
         db.raw.transaction(() => {
           setState.run('failed', job.endpoint, job.day, job.at);
-          insertFailure.run(finishedAt);
+          recordFailure(job, finishedAt);
         }).immediate();
         reason = 'failed';
       } else {
-        const next = Math.min(deadline, retryAfter(error, finishedAt));
-        db.raw.prepare('UPDATE jobs SET next_at=max(next_at, ?) WHERE endpoint=? AND day=? AND at=?')
-          .run(next, job.endpoint, job.day, job.at);
+        defer.run(Math.min(deadline, retryAt), job.endpoint, job.day, job.at);
         reason = 'retry';
       }
       report({ reason, code });
@@ -207,6 +244,7 @@ export async function pump(db: Store, now: number, send: Sender, clock: () => nu
     }
     db.raw.transaction(() => {
       if (!db.subscription(job.endpoint)) return;
+      // Done means the slot has no remaining work, not that every push was accepted.
       // A schedule/preference change may leave an occurrence for the next scan.
       if(!dueForJob(job,db.day(job.day)).length)
         setState.run('done', job.endpoint, job.day, job.at);

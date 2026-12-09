@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { checkedSpec, ScheduleError, type Spec } from '../schedule.js';
+import type { Store } from './store.js';
 
 const clean = (s: string) => s.replace(/\*\*/g, '').trim();
 const baseName = (s: string) => s.replace(/\s+\d+(?:[,.]\d+)?\s+(?:мг|мкг|МЕ)$/iu, '');
@@ -60,6 +61,11 @@ function table(raw: string, firstColumn: 'Время' | 'Препарат'): str
 }
 
 const normalizedName = (s: string) => clean(s).normalize('NFC').replace(/\s+/gu, ' ').toLocaleLowerCase('ru');
+const sourceKey = (name: string) => 'md:' + createHash('sha256').update(name).digest('hex');
+// Import one unambiguous suffix. A hint elsewhere or a second clause can change the phase.
+const simplePhase = /[,;—–]\s*только\s+первые\s+(\d+)\s+(?:день|дня|дней)\.?$/iu;
+const phaseHint = /(?<!\p{L})(?:только\s+перв\p{L}*|(?:в\s+течение|на\s+протяжении|перв\p{L}*)\s+(?:\d+|\p{L}+)\s+(?:день|дня|дней|дни|сутки|суток)|(?:с|до|по)\s+\d+(?:[-–]\p{L}+)?\s+(?:день|дня|дней|дни|сутки|суток)|(?:\d+|перв\p{L}+)\s+(?:день|дня|дней|сутки|суток))(?!\p{L})/iu;
+type DraftEntry = { source: string; spec: Spec };
 const labelAndText = /^\*\*([^*]+?):\*\*[ \t]*(.*)$|^\*\*([^*]+?)\*\*[ \t]*:[ \t]*(.*)$/u;
 
 function warningItems(raw: string) {
@@ -134,33 +140,44 @@ function namedParagraphs(raw: string) {
   return paragraphs.map(p => ({ name: p.name, text: p.text.join('\n').trim() }));
 }
 
-export function parseDraft(raw: string): { rows: number; entries: { source: string; spec: Spec }[] } {
+export function parseDraft(raw: string): { rows: number; entries: DraftEntry[] } {
   const slots = table(section(raw, 1), 'Время');
   const courses = table(section(raw, 2), 'Препарат');
   if (!slots.length || !courses.length) throw new ScheduleError('В Markdown не найдены обе таблицы.');
 
   const groups = new Map<string, Spec['slots']>();
-  const unresolvedParity = new Map<string, string[]>();
+  const manualReview = new Map<string, string[]>();
   for (const [time, name, dose, ...other] of slots) {
     if (!name || !dose || other.length || !/^\d{2}:\d{2}$/u.test(time)) {
       throw new ScheduleError('Нераспознанная строка ежедневного графика.');
     }
     const list = groups.get(name) ?? [];
-    const phase = /,\s*только первые (\d+) (?:день|дня|дней)/iu.exec(dose);
+    const phase = simplePhase.exec(dose);
+    const throughDay = Number(phase?.[1]);
+    const beforePhase = phase ? dose.slice(0, phase.index).trim() : dose;
+    const parsedPhase = Boolean(phase && beforePhase && throughDay >= 1 && throughDay <= 1500 && !phaseHint.test(beforePhase));
+    if (!parsedPhase && phaseHint.test(dose)) {
+      const ambiguous = manualReview.get(name) ?? [];
+      ambiguous.push(`Слот ${time}: задай дозу и границы фазы вручную. Исходная строка: ${dose}`);
+      manualReview.set(name, ambiguous);
+      list.push({ id: `slot-${list.length + 1}`, time, dose: '', phaseReviewRequired: true });
+      groups.set(name, list);
+      continue;
+    }
     const slot = {
       id: `slot-${list.length + 1}`,
       time,
-      dose: phase ? dose.replace(phase[0], '') : dose,
-      ...(phase ? { throughDay: Number(phase[1]) } : {}),
+      dose: parsedPhase ? beforePhase : dose,
+      ...(parsedPhase ? { throughDay } : {}),
     };
     // A standalone «по нечётным» still signals a dose branch without the word «числам».
     const parityWord = /(?<!\p{L})(?:не)?ч[её]тн\p{L}+(?!\p{L})/iu;
     const parity = /^(.+?) по ч[её]тным числам,\s*(.+?) по неч[её]тным(?: числам)?(?=$|[,;.])/iu.exec(slot.dose);
     const unparsed = parityWord.test(slot.dose) && (!parity || parityWord.test(parity[1] + ' ' + parity[2] + ' ' + slot.dose.slice(parity[0].length)));
     if (unparsed) {
-      const ambiguous = unresolvedParity.get(name) ?? [];
+      const ambiguous = manualReview.get(name) ?? [];
       ambiguous.push(`Слот ${time}: задай дозы по чётным и нечётным числам вручную. Исходная строка: ${dose}`);
-      unresolvedParity.set(name, ambiguous);
+      manualReview.set(name, ambiguous);
       list.push({ ...slot, dose: '' });
     } else if (parity) {
       list.push({
@@ -191,7 +208,7 @@ export function parseDraft(raw: string): { rows: number; entries: { source: stri
     if (label) matched.add(label);
     let times = (label && groups.get(label)) || [];
     const related = warnings.filter(w => !w.unresolved && w.targets.has(normalizedName(name)));
-    const ambiguous = (label && unresolvedParity.get(label)) || [];
+    const ambiguous = (label && manualReview.get(label)) || [];
     const note = [...related.map(w => w.text || 'По курсу осталось открытое уточнение.'), ...ambiguous];
     if (globalWarnings.length) {
       note.push('Открытые уточнения, не привязанные к одному курсу. Сверь их перед активацией:',
@@ -230,11 +247,32 @@ export function parseDraft(raw: string): { rows: number; entries: { source: stri
       name, length, slots: times, approvalRequired: gated || doseRequires || related.length > 0 || globalWarnings.length > 0,
       approved: false, injection, note: note.join('\n'),
     }, false);
-    return { source: 'md:' + createHash('sha256').update(name).digest('hex'), spec };
+    return { source: sourceKey(normalizedName(name)), spec };
   });
 
   if ([...groups.keys()].some(n => !matched.has(n))) {
     throw new ScheduleError('В ежедневном графике есть препарат без строки в таблице курсов.');
   }
   return { rows: slots.length, entries };
+}
+
+export function saveDrafts(store: Store, entries: DraftEntry[]): number {
+  return store.raw.transaction(() => {
+    const rows = store.raw.prepare("SELECT source, json_extract(spec, '$.name') AS name FROM courses WHERE source GLOB 'md:*'")
+      .all() as { source: string; name: string | null }[];
+    const keys = new Set(rows.map(row => row.source));
+    // Recover a legacy alias only if the stored display name still matches its old hash.
+    // A manually renamed course must not claim another source's name.
+    for (const { source, name } of rows) {
+      if (name && source === sourceKey(name)) keys.add(sourceKey(normalizedName(name)));
+    }
+    let added = 0;
+    for (const { source, spec } of entries) {
+      if (keys.has(source) || keys.has(sourceKey(spec.name))) continue;
+      store.create(spec, source);
+      keys.add(source);
+      added++;
+    }
+    return added;
+  }).immediate();
 }

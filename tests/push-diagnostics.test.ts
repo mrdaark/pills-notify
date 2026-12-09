@@ -2,6 +2,7 @@ import {expect,it} from 'vitest';
 import {app} from '../src/server/app.js';
 import {Store} from '../src/server/store.js';
 import {pump} from '../src/server/queue.js';
+import {sessionHeaders} from './session-fixture.js';
 
 const date='2027-01-04';
 const at=(t:string)=>Date.parse(`${date}T${t}+03:00`);
@@ -49,7 +50,7 @@ it('does not retry after expiry and reports only aggregate diagnostics over the 
   db.raw.prepare('INSERT OR REPLACE INTO settings VALUES (?,?)').run('worker_last_seen',String(clock));
   const url='/api/push/diagnostics';
   expect((await s.inject(url)).statusCode).toBe(401);
-  const r=await s.inject({url,headers:{authorization:'Basic '+Buffer.from(`test:${password}`).toString('base64')}});
+  const r=await s.inject({url,headers:await sessionHeaders(s,origin,'test',password)});
   expect(r.statusCode).toBe(200);
   expect(r.headers['cache-control']).toBe('no-store');
   expect(r.json()).toEqual({workerLastSeen:new Date(clock).toISOString(),lastSuccessfulPush:new Date(at('08:00')).toISOString(),pendingJobs:0,failedJobs24h:1,missedJobs24h:0,activeSubscriptions:1});

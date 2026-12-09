@@ -3,6 +3,7 @@ import type {AddressInfo} from 'node:net';
 import {app} from '../../src/server/app.js';
 import {Store} from '../../src/server/store.js';
 import {checkedSpec} from '../../src/schedule.js';
+import {login} from './session-fixture.js';
 declare global { interface Window { permissionRequests:number } }
 const date='2027-01-04';
 const fixed=Date.parse(`${date}T06:00:00+03:00`);
@@ -16,7 +17,7 @@ test.beforeEach(async({context})=>{
  address=`http://127.0.0.1:${port}`;
  api=app(db,{origin:address,user:'tester',password:pw,publicKey:'',staticRoot:'web/dist',now:()=>now});
  await api.listen({port,host:'127.0.0.1'});
- await context.setHTTPCredentials({username:'tester',password:pw});
+ await login(context,address,'tester',pw);
  for (const [name,id] of [['Альфа','a'],['Бета','b']]){
   const spec=checkedSpec({name,start:date,length:{kind:'days',count:10},slots:[{id,time:'08:00',dose:'Тестовая запись'}]},true);
   const c=db.create(spec); db.revise(c.id,{spec,activate:true,effective:'today',revision:c.revision},fixed-3_600_000);

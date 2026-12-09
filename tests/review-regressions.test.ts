@@ -3,8 +3,9 @@ import {app} from '../src/server/app.js';
 import {Store} from '../src/server/store.js';
 import {checkedSpec} from '../src/schedule.js';
 import {pump} from '../src/server/queue.js';
+import {sessionHeaders} from './session-fixture.js';
 const origin='https://app.example.test';
-const auth='Basic '+Buffer.from('test:synthetic-test-password').toString('base64');
+const password='synthetic-test-password';
 const date='2027-01-04';
 const at=(t:string)=>Date.parse(`${date}T${t}+03:00`);
 const spec=(time:string,dose='A',name='Демо')=>({name,start:date,length:{kind:'days',count:3},slots:[{id:'a',time,dose}]});
@@ -13,13 +14,13 @@ function fixture(){
  const c=db.create(spec('08:00'));
  db.revise(c.id,{spec:c.spec,activate:true,effective:'today',revision:0},at('06:00'));
  let now=at('07:55');
- const server=app(db,{origin,user:'test',password:'synthetic-test-password',publicKey:'',now:()=>now});
- const headers={authorization:auth,origin};
- return {db,c,server,headers,setTime:(t:string)=>{now=at(t);}};
+ const server=app(db,{origin,user:'test',password,publicKey:'',now:()=>now});
+ return {db,c,server,setTime:(t:string)=>{now=at(t);}};
 }
 it('rejects a stale mark and undo after a changed occurrence or newer mark',async()=>{
- const {db,c,server,headers}=fixture();
+ const {db,c,server}=fixture();
  try {
+  const headers=await sessionHeaders(server,origin,'test',password);
   const old=db.day(date)[0];
   db.revise(c.id,{spec:spec('09:00','B'),activate:true,effective:'today',revision:1},at('07:52'));
   const url=`/api/intake/${encodeURIComponent(old.id)}`;
@@ -34,8 +35,9 @@ it('rejects a stale mark and undo after a changed occurrence or newer mark',asyn
  }finally{await server.close();db.raw.close();}
 });
 it('requires a new preview if saving crosses the slot cutoff',async()=>{
- const {db,c,server,headers,setTime}=fixture();
+ const {db,c,server,setTime}=fixture();
  try {
+  const headers=await sessionHeaders(server,origin,'test',password);
   const url=`/api/courses/${c.id}`;
   const payload={spec:spec('09:00'),activate:true,effective:'today',revision:1};
   const preview=await server.inject({method:'POST',url:`${url}/preview`,headers,payload});

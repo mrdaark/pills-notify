@@ -4,12 +4,13 @@ import type {AddressInfo} from 'node:net';
 import {app} from '../../src/server/app.js';
 import {Store} from '../../src/server/store.js';
 import {pump,type Sender} from '../../src/server/queue.js';
+import {login} from './session-fixture.js';
 
 const date='2027-01-04', at=(t:string)=>Date.parse(`${date}T${t}+03:00`), now=at('08:01:00');
 const user='test', password='synthetic-notification-password';
 const endpoint='https://fcm.googleapis.com/fcm/send/testing-browser';
 
-test('closed-page worker displays a per-dose action and records just that dose',async({page,context})=>{
+test('closed-page worker displays a per-dose action and records just that dose after logout',async({page,context})=>{
  const db=new Store(':memory:','Europe/Moscow');
  const net=createServer();await new Promise<void>(r=>net.listen(0,'127.0.0.1',r));
  const port=(net.address() as AddressInfo).port;await new Promise<void>(r=>net.close(()=>r()));
@@ -17,7 +18,7 @@ test('closed-page worker displays a per-dose action and records just that dose',
  const api=app(db,{origin:address,user,password,publicKey:'',staticRoot:'web/dist',now:()=>now});
  try{
   await api.listen({port,host:'127.0.0.1'});
-  await context.setHTTPCredentials({username:user,password});
+  await login(context,address,user,password);
   await context.grantPermissions(['notifications'],{origin:address});
   for(const name of ['Альфа','Бета']){
    const spec={name,start:date,length:{kind:'days',count:1},slots:[{id:'dose',time:'08:00',dose:name==='Альфа'?'Тестовая доза':'Длинная инструкция '.repeat(20)+'Важное условие.'}]};
@@ -29,6 +30,8 @@ test('closed-page worker displays a per-dose action and records just that dose',
   const worker=context.serviceWorkers()[0];
   expect(worker).toBeDefined();
   await page.close();
+  expect((await context.request.post(`${address}/api/auth/logout`,{headers:{origin:address}})).status()).toBe(204);
+  expect((await context.request.get(`${address}/api/info`)).status()).toBe(401);
   // Chromium headless denies persistent OS notifications from a closed tab even after
   // granting permission. Stub only the native UI: real worker handlers and fetch run.
   const payloads:Parameters<Sender>[1][]=[];

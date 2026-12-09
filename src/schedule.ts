@@ -8,7 +8,7 @@ export const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s => {
 const time=z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
 const text=(max:number)=>z.string().trim().min(1).max(max);
 const positive=z.number().int().min(1).max(1500);
-const slot=z.object({id:z.string().regex(/^[A-Za-z0-9_-]{1,60}$/),time:time.or(z.literal('')),dose:z.string().trim().max(800), oddDose:text(800).optional(),fromDay:positive.optional(),throughDay:positive.optional()});
+const slot=z.object({id:z.string().regex(/^[A-Za-z0-9_-]{1,60}$/),time:time.or(z.literal('')),dose:z.string().trim().max(800), oddDose:text(800).optional(),fromDay:positive.optional(),throughDay:positive.optional(),phaseReviewRequired:z.literal(true).optional()});
 const length=z.discriminatedUnion('kind',[
  z.object({kind:z.literal('days'),count:positive}),
  z.object({kind:z.literal('months'),count:z.number().int().min(1).max(48)}),
@@ -50,7 +50,8 @@ export function checkedSpec(input:unknown,active:boolean):Spec {
   if(s.slots.some(x=>(x.fromDay??1)>(x.throughDay??1500))) throw new ScheduleError('Неверные границы фазы.');
   if(!active) return s;
   if(s.approvalRequired && !s.approved) throw new ScheduleError('Сначала подтверди уточнённую схему назначения.');
-  if(s.slots.length===0 || s.slots.some(x=>!x.time || !x.dose)) throw new ScheduleError('Укажи время и описание для каждого приёма.');
+  if(s.slots.some(x=>x.phaseReviewRequired && x.fromDay===undefined && x.throughDay===undefined)) throw new ScheduleError('Укажи границы фазы для слотов с неоднозначным ограничением.');
+ if(s.slots.length===0 || s.slots.some(x=>!x.time || !x.dose)) throw new ScheduleError('Укажи время и описание для каждого приёма.');
   if(s.length.kind==='cycles') {
     const starts = s.length.starts;
     if(starts.length!==3 || starts.some((x,i)=>!x || (i>0 && x<=plusDays(starts[i-1],20)))) throw new ScheduleError('Укажи три даты начала циклов без пересечения 21-дневных окон.');

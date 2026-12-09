@@ -1,6 +1,6 @@
 import {readFileSync,chmodSync} from 'node:fs';
 import {dataConfig} from '../src/server/config.js';
-import {parseDraft} from '../src/server/importer.js';
+import {parseDraft,saveDrafts} from '../src/server/importer.js';
 import {Store} from '../src/server/store.js';
 process.umask(0o077);
 const source=process.argv[2];
@@ -12,11 +12,7 @@ else{
  const {file,zone}=dataConfig(); const store=new Store(file,zone);
  try{
   chmodSync(file,0o600);
-  const newDrafts=store.raw.transaction(()=>{
-   const before=store.list().length;
-   for(const e of parsed.entries)store.create(e.spec,e.source);
-   return store.list().length-before;
-  }).immediate();
+  const newDrafts=saveDrafts(store,parsed.entries);
   console.log(JSON.stringify({...info,newDrafts,activated:0}));
  }finally{store.raw.close();}
 }
