@@ -8,6 +8,17 @@ declare global { interface Window { permissionRequests:number } }
 const date='2027-01-04';
 const fixed=Date.parse(`${date}T06:00:00+03:00`);
 const pw='synthetic-browser-verification';
+async function iconPixels(page:import('@playwright/test').Page,src:string){
+ return page.evaluate(async src=>{
+  const image=new Image();image.src=src;await image.decode();
+  const canvas=document.createElement('canvas'), size=image.naturalWidth;
+  canvas.width=size;canvas.height=image.naturalHeight;
+  const ctx=canvas.getContext('2d')!;ctx.drawImage(image,0,0);
+  const sample=(x:number,y:number)=>[...ctx.getImageData(x,y,1,1).data];
+  return {size,height:canvas.height,corner:sample(0,0),top:sample(size/2|0,Math.floor(size/32)),
+   bottom:sample(size/2|0,size-1-Math.floor(size/32)),left:sample(Math.floor(size/32),size/2|0),right:sample(size-1-Math.floor(size/32),size/2|0)};
+ },src);
+}
 let api:ReturnType<typeof app>;let db:Store;let address:string;let now:number;
 test.beforeEach(async({context})=>{
  db=new Store(':memory:','Europe/Moscow');now=fixed;
@@ -46,6 +57,8 @@ test('centers the app icon during loading without hiding existing data on refres
   await page.goto(address);
   await expect(icon).toBeVisible();
   await expect(icon).toHaveAttribute('src','/icons/tabletochki-192.png');
+  await expect(icon).toHaveCSS('border-radius','0px');
+  expect((await iconPixels(page,'/icons/tabletochki-192.png')).corner[3]).toBe(0);
   await expect.poll(()=>icon.evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   const box=await icon.boundingBox(), area=await loading.boundingBox();
   expect(box!.x+box!.width/2).toBeCloseTo(area!.x+area!.width/2,0);
@@ -214,6 +227,14 @@ test('serves the linked manifest, activates the real service worker and never pr
   const response=await page.request.get(new URL(icon.src,address).href);
   expect(response.status()).toBe(200);
   expect(response.headers()['content-type']).toBe('image/png');
+  const {size,height,corner,top,bottom,left,right}=await iconPixels(page,icon.src);
+  expect(icon.sizes).toBe(`${size}x${height}`);
+  if(icon.purpose==='any'){
+   expect(corner[3]).toBe(0);
+   for(const edge of [top,bottom,left,right])expect(edge[3]).toBeGreaterThan(240);
+  }else if(icon.purpose==='maskable'){
+   for(const edge of [corner,top,bottom,left,right])expect(edge).toEqual([9,15,29,255]);
+  }
  }
  await page.getByRole('link',{name:'Уведомления',exact:true}).click();
  await expect(page.getByText('Сервер Web Push пока не настроен.')).toBeVisible();
@@ -293,6 +314,86 @@ test('keeps short status badges beside the menu regardless of dose length',async
   else expect(bounds!.x+bounds!.width).toBeCloseTo(right,0);
  }
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320);
+});
+test('keeps marks available during polling but locks them through a write and its readback',async({page})=>{
+ await page.clock.install({time:fixed});
+ await page.goto(address);
+ const a=page.getByRole('article').filter({hasText:'Альфа'});
+ const take=a.getByRole('button',{name:'Принял',exact:true});
+ await expect(take).toBeEnabled();
+ let reads=0, writes=0, unblockPoll!:()=>void, unblockWrite!:()=>void, unblockReadback!:()=>void;
+ const poll=new Promise<void>(r=>{unblockPoll=r;}), write=new Promise<void>(r=>{unblockWrite=r;}), readback=new Promise<void>(r=>{unblockReadback=r;});
+ await page.route('**/api/day?*',async route=>{
+  const gate=++reads===1?poll:readback;
+  await gate;await route.continue().catch(()=>{});
+ });
+ await page.route('**/api/intake/**',async route=>{writes++;await write;await route.continue();});
+ try{
+  await page.clock.runFor(30_000);
+  await expect.poll(()=>reads).toBe(1);
+  await expect(take).toBeEnabled({timeout:750});
+  await take.click();await expect.poll(()=>writes).toBe(1);
+  await expect(take).toBeDisabled();
+  unblockPoll();unblockWrite();
+  await expect.poll(()=>reads).toBe(2);
+  await expect(a.getByRole('button').first()).toBeDisabled();
+  unblockReadback();
+  await expect(a.getByText('Принято',{exact:true})).toBeVisible();
+  await expect(a.getByRole('button',{name:'Действия с отметкой'})).toBeEnabled();
+ }finally{unblockPoll();unblockWrite();unblockReadback();}
+});
+test('requires a successful readback after an outage or failed refresh',async({page,context})=>{
+ await page.goto(address);
+ const take=page.getByRole('article').filter({hasText:'Альфа'}).getByRole('button',{name:'Принял',exact:true});
+ await expect(take).toBeEnabled();
+ await context.setOffline(true);
+ await expect(page.getByText(/Нет сети/)).toBeVisible();await expect(take).toBeDisabled();
+ let reads=0, allowFailure!:()=>void, allowRecovery!:()=>void;
+ const failure=new Promise<void>(r=>{allowFailure=r;}), recovery=new Promise<void>(r=>{allowRecovery=r;});
+ await page.route('**/api/day?*',async route=>{
+  if(++reads===1){await failure;await route.fulfill({status:503,json:{error:'Временная ошибка.'}});}
+  else{await recovery;await route.continue().catch(()=>{});}
+ });
+ try{
+  await context.setOffline(false);await expect.poll(()=>reads).toBe(1);
+  await expect(take).toBeDisabled();allowFailure();
+  const alert=page.getByRole('alert').filter({hasText:'Не удалось обновить график.'});
+  await expect(alert).toBeVisible();await expect(take).toBeDisabled();
+  await alert.getByRole('button',{name:'Повторить'}).click();await expect.poll(()=>reads).toBe(2);
+  await expect(take).toBeDisabled();allowRecovery();
+  await expect(take).toBeEnabled();
+ }finally{allowFailure();allowRecovery();}
+});
+test('does not trust a pre-outage response after reconnecting in a hidden tab',async({page})=>{
+ await page.goto(address);
+ const take=page.getByRole('article').filter({hasText:'Альфа'}).getByRole('button',{name:'Принял',exact:true});
+ await expect(take).toBeEnabled();
+ let reads=0, captured=false, allowOld!:()=>void, allowFresh!:()=>void;
+ const old=new Promise<void>(r=>{allowOld=r;}), fresh=new Promise<void>(r=>{allowFresh=r;});
+ await page.route('**/api/day?*',async route=>{
+  if(++reads===1){const response=await route.fetch();captured=true;await old;await route.fulfill({response}).catch(()=>{});}
+  else{await fresh;await route.continue().catch(()=>{});}
+ });
+ try{
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect.poll(()=>captured).toBe(true);
+  // Hold a real response across a simulated network transition without aborting it in Chromium.
+  await page.evaluate(()=>{
+   Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+   Object.defineProperty(navigator,'onLine',{configurable:true,value:false});window.dispatchEvent(new Event('offline'));
+   Object.defineProperty(navigator,'onLine',{configurable:true,value:true});window.dispatchEvent(new Event('online'));
+  });
+  await expect(take).toBeDisabled();
+  const delivered=page.waitForResponse('**/api/day?*');allowOld();await delivered;
+  await page.evaluate(()=>new Promise<void>(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
+  await page.evaluate(()=>{
+   Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});
+   document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(()=>reads).toBe(2);
+  await expect(take).toBeDisabled({timeout:750});allowFresh();
+  await expect(take).toBeEnabled();
+ }finally{allowOld();allowFresh();}
 });
 test('focus during a stale GET queues a fresh GET and does not expose stale actions',async({page,context})=>{
  await page.goto(address);

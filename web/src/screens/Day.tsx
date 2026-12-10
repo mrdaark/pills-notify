@@ -9,7 +9,7 @@ export function Day({date,info,history}:{date:string;info:Info;history:boolean})
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[now,setNow]=useState(Date.now);
  const [menu,setMenu]=useState<string|null>(null);
  const focusAfter=useRef<string|null>(null), buttons=useRef(new Map<string,HTMLButtonElement>());
- const disabled=busy||day.loading||day.offline||Boolean(day.error);
+ const disabled=busy||day.needsSync||day.offline||Boolean(day.error);
  const rows=day.data??[];
  const groups=new Map<string,DayCard[]>();
  for(const row of rows){const group=groups.get(row.time);if(group)group.push(row);else groups.set(row.time,[row]);}

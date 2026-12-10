@@ -15,7 +15,7 @@ button,a,input,select,textarea,summary{-webkit-tap-highlight-color:transparent}:
 .nav a[aria-current=page]{color:var(--blue);font-weight:750}.nav a[aria-current=page] svg{stroke-width:2.2}.nav a:hover{background:var(--soft)}
 /* Replace empty content only; background refreshes leave the current screen visible. */
 .loading-indicator{display:grid;place-items:center;min-block-size:clamp(10rem,52dvh,26rem)}
-.loading-indicator img{display:block;border-radius:20%;animation:app-icon-spin 1.8s linear infinite}
+.loading-indicator img{display:block;animation:app-icon-spin 1.8s linear infinite}
 @keyframes app-icon-spin{to{transform:rotate(1turn)}}
 @media (prefers-reduced-motion:reduce){.loading-indicator img{animation:none}}
 main{padding-top:13px;min-height:55vh}footer{text-align:center;padding-top:1rem;padding-bottom:calc(80px + env(safe-area-inset-bottom));font-size:.77rem;color:var(--muted)}

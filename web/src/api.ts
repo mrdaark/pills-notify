@@ -27,63 +27,88 @@ export function useQuery<T>(path: string, live = false) {
   const [result, setResult] = useState<{ path: string; value: T; updatedAt: number } | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [needsSync, setNeedsSync] = useState(true);
   const [offline, setOffline] = useState(() => !navigator.onLine);
-  const inflight = useRef<AbortController | null>(null);
+  const networkEpoch = useRef(0);
+  const inflight = useRef<{ controller: AbortController; epoch: number } | null>(null);
   const refreshPending = useRef(false);
-  const reload = useCallback(() => {
+  const refresh = useCallback(() => {
+    // An explicit refresh can supersede an in-flight read after a write.
+    inflight.current?.controller.abort();
+    inflight.current = null;
     refreshPending.current = false;
     setLoading(true);
     next(n => n + 1);
   }, []);
+  const reload = useCallback(() => {
+    setNeedsSync(true);
+    refresh();
+  }, [refresh]);
 
   useEffect(() => {
-    const abort = new AbortController();
-    inflight.current = abort;
+    const controller = new AbortController();
+    const read = { controller, epoch: networkEpoch.current };
+    inflight.current = read;
+    const obsolete = () => read.epoch !== networkEpoch.current;
     const timeout = window.setTimeout(() => {
-      if (inflight.current !== abort) return;
+      if (inflight.current !== read) return;
       inflight.current = null;
-      abort.abort();
-      if (refreshPending.current) reload();
+      controller.abort();
+      if (refreshPending.current) refresh();
       else {
-        setError('Сервер не ответил вовремя.');
+        if (!obsolete()) {
+          setNeedsSync(true);
+          setError('Сервер не ответил вовремя.');
+        }
         setLoading(false);
       }
     }, 45_000);
     setError('');
     setLoading(true);
-    void request<T>(path, 'GET', undefined, abort.signal)
+    void request<T>(path, 'GET', undefined, controller.signal)
       .then(value => {
-        if (!abort.signal.aborted && !refreshPending.current) setResult({ path, value, updatedAt: Date.now() });
+        if (controller.signal.aborted || refreshPending.current || obsolete()) return;
+        setResult({ path, value, updatedAt: Date.now() });
+        if (navigator.onLine) setNeedsSync(false);
       })
       .catch(e => {
-        if (!abort.signal.aborted && !refreshPending.current) setError(message(e));
+        if (controller.signal.aborted || refreshPending.current || obsolete()) return;
+        setNeedsSync(true);
+        setError(message(e));
       })
       .finally(() => {
         window.clearTimeout(timeout);
-        if (inflight.current === abort) {
+        if (inflight.current === read) {
           inflight.current = null;
-          if (refreshPending.current) reload();
+          if (refreshPending.current) refresh();
           else setLoading(false);
         }
       });
     return () => {
       window.clearTimeout(timeout);
-      if (inflight.current === abort) inflight.current = null;
+      if (inflight.current === read) inflight.current = null;
       refreshPending.current = false;
-      abort.abort();
+      controller.abort();
     };
-  }, [path, step, reload, request]);
+  }, [path, step, refresh, request]);
 
   useEffect(() => {
     if (!live) return;
     const visibleAndOnline = () => document.visibilityState === 'visible' && navigator.onLine;
     function refreshVisible() {
       if (!visibleAndOnline()) return;
-      if (inflight.current) refreshPending.current = true;
-      else reload();
+      if (inflight.current?.epoch === networkEpoch.current) {
+        // A newer foreground observation supersedes the older snapshot.
+        setNeedsSync(true);
+        refreshPending.current = true;
+      } else refresh();
     }
     function networkChanged() {
+      // A response from before a connection change does not certify fresh data.
+      networkEpoch.current++;
+      refreshPending.current = false;
       setOffline(!navigator.onLine);
+      setNeedsSync(true);
       refreshVisible();
     }
     window.addEventListener('focus', refreshVisible);
@@ -92,7 +117,7 @@ export function useQuery<T>(path: string, live = false) {
     document.addEventListener('visibilitychange', refreshVisible);
     // A scheduled tick is not a newer user observation. Slow responses can still complete.
     const interval = window.setInterval(() => {
-      if (visibleAndOnline() && !inflight.current) reload();
+      if (visibleAndOnline() && !inflight.current) refresh();
     }, 30_000);
     return () => {
       window.removeEventListener('focus', refreshVisible);
@@ -101,8 +126,8 @@ export function useQuery<T>(path: string, live = false) {
       document.removeEventListener('visibilitychange', refreshVisible);
       window.clearInterval(interval);
     };
-  }, [live, reload]);
+  }, [live, refresh]);
 
   const data = result?.path === path ? result : null;
-  return { data: data?.value ?? null, updatedAt: data?.updatedAt ?? null, error, loading, offline, reload };
+  return { data: data?.value ?? null, updatedAt: data?.updatedAt ?? null, error, loading, needsSync: !data || needsSync, offline, reload };
 }
