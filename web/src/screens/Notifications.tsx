@@ -7,9 +7,12 @@ async function worker(){
  if(reg?.active)return reg;
  throw new Error('Service Worker не готов. Обнови приложение и повтори.');
 }
-export function Notifications({info}:{info:Info}){
+type Device={id:string;name:string;detailed:boolean;createdAt:string};
+export function Notifications({info,onRevokeAll}:{info:Info;onRevokeAll:()=>Promise<void>}){
  const api=useSessionApi();
  const [sub,setSub]=useState<PushSubscription|null>(null),[enabled,setEnabled]=useState(false),[detailed,setDetailed]=useState<boolean|null>(false),[permission,setPermission]=useState<NotificationPermission>(supported?Notification.permission:'denied');
+ const devices=useQuery<Device[]>('/push/devices',true);
+ const [currentDevice,setCurrentDevice]=useState<string|undefined>();
  const diagnostics=useQuery<{workerLastSeen:string|null;lastSuccessfulPush:string|null;pendingJobs:number;failedJobs24h:number;missedJobs24h:number;activeSubscriptions:number}>('/push/diagnostics',true);
  const [pending,setPending]=useState(false),[error,setError]=useState(''),[feedback,setFeedback]=useState(''),[statusError,setStatusError]=useState('');
  const statusVersion=useRef(0), saving=useRef(false);
@@ -29,8 +32,9 @@ export function Notifications({info}:{info:Info}){
     const registration=await navigator.serviceWorker.getRegistration('/');
     s=await registration?.pushManager.getSubscription()??null;
    }
-   const state=s?await api<{enabled:boolean;detailed:boolean}>('/push/status','POST',{endpoint:s.endpoint}):{enabled:false,detailed:false};
+   const state=s?await api<{enabled:boolean;detailed:boolean;deviceId?:string}>('/push/status','POST',{endpoint:s.endpoint}):{enabled:false,detailed:false,deviceId:undefined};
    if(version!==statusVersion.current)return;
+   setCurrentDevice(state.deviceId);
    setSub(s);setEnabled(state.enabled);setDetailed(state.detailed);setPermission(Notification.permission);
    setStatusError(afterSave&&(!state.enabled||state.detailed!==afterSave.requested)?'Сервер не подтвердил изменение настройки приватности.':'');
   }catch(e){if(version===statusVersion.current)setStatusError(message(e));}
@@ -46,7 +50,7 @@ export function Notifications({info}:{info:Info}){
   const version=statusVersion.current;
   try {
    const saved=await api<{detailed:boolean}>('/push/subscriptions','POST',{...sub.toJSON(),detailed:value});
-   setDetailed(saved.detailed);
+   setDetailed(saved.detailed);devices.reload();
    return;
   }catch{
    if(version!==statusVersion.current)return;
@@ -68,16 +72,32 @@ export function Notifications({info}:{info:Info}){
     }
     const next=current??await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:keyBytes(info.publicKey)});
     setSub(next);
-    await api('/push/subscriptions','POST',next.toJSON());setEnabled(true);setDetailed(false);setFeedback('Уведомления подключены для этого устройства.');
+    const state=await api<{deviceId:string}>('/push/subscriptions','POST',next.toJSON());
+    setCurrentDevice(state.deviceId);devices.reload();diagnostics.reload();
+    setEnabled(true);setDetailed(false);setFeedback('Уведомления подключены для этого устройства.');
    }else if(sub){
     if(action==='disable'){
      await api('/push/subscriptions','DELETE',{endpoint:sub.endpoint});setEnabled(false);
+    setCurrentDevice(undefined);devices.reload();diagnostics.reload();
      await sub.unsubscribe();setSub(null);setDetailed(false);setFeedback('Уведомления отключены для этого устройства.');
     }else{
      await api('/push/test','POST',{endpoint:sub.endpoint});setFeedback('Сервис доставки принял тестовый пуш. Проверь, появился ли он на устройстве.');
     }
    }
   }catch(e){setError(message(e));}finally{finishAction();}
+ }
+ async function disconnect(device:Device){
+  if(!window.confirm('Отключить уведомления на этом устройстве? Сеанс входа не завершится.')||!startAction())return;
+  try{
+   await api(`/push/devices/${device.id}`,'DELETE',undefined,AbortSignal.timeout(10_000));
+   if(device.id===currentDevice){setCurrentDevice(undefined);setEnabled(false);setDetailed(false);}
+   setFeedback('Устройство отключено от уведомлений.');
+  }catch{setError('Не удалось подтвердить отключение. Проверь список устройств.');}
+  finally{finishAction();devices.reload();diagnostics.reload();void refresh();}
+ }
+ async function revokeAll(){
+  if(!window.confirm('Завершить все сеансы, включая этот, и отключить уведомления на всех устройствах? Курсы и история сохранятся.')||!startAction())return;
+  try{await onRevokeAll();}finally{finishAction();}
  }
  return <><section className="title"><div><p className="kicker">Настройка</p><h1>Уведомления</h1><p className="muted">Для этого браузера и устройства.</p></div></section>
   <section className="panel stack"><h2>{enabled?'Подключены':'Не подключены'}</h2>
@@ -93,6 +113,21 @@ export function Notifications({info}:{info:Info}){
    <p className="muted">Подробные уведомления показывают название и дозу на экране блокировки. Для коротких инструкций доступна кнопка «Принял», для длинных нужно открыть расписание. Без этой настройки текст остаётся нейтральным.</p>
    <p className="muted small">Доставка и отображение кнопки зависят от браузера, сети и настроек Android.</p>
    <p className="muted">Для установки открой меню Chrome и выбери «Установить приложение» или «Добавить на главный экран».</p>
+  </section>
+  <section className="panel stack" aria-labelledby="push-devices-title">
+   <h2 id="push-devices-title">Подключённые устройства</h2>
+   <p className="muted">Здесь только устройства с уведомлениями, не список сеансов входа.</p>
+   {devices.error&&<p role="alert" className="notice error">Список устройств не обновился. <button onClick={devices.reload}>Повторить</button></p>}
+   {devices.data?.length===0&&<p>Нет подключённых устройств.</p>}
+   {Boolean(devices.data?.length)&&<ul className="stack">
+    {devices.data?.map(device=><li key={device.id}>
+     <p><strong>{device.name}</strong>{device.id===currentDevice?' · это устройство':''}</p>
+     <p className="muted small">{device.detailed?'Подробные':'Нейтральные'} · подключено {new Date(device.createdAt).toLocaleString('ru-RU')}</p>
+     <button type="button" disabled={pending||devices.offline||Boolean(devices.error)} onClick={()=>void disconnect(device)}>Отключить</button>
+    </li>)}
+   </ul>}
+   <button type="button" disabled={pending||devices.offline} onClick={()=>void revokeAll()}>Завершить все сеансы и отключить все устройства</button>
+   <p className="muted small">Уже отправленные уведомления нельзя отозвать. Если устройство потеряно и пароль мог стать известен, смени пароль.</p>
   </section>
   <section className="panel stack" aria-label="Диагностика доставки">
    <h2>Диагностика доставки</h2>

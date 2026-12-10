@@ -65,6 +65,11 @@ const sourceKey = (name: string) => 'md:' + createHash('sha256').update(name).di
 // Import one unambiguous suffix. A hint elsewhere or a second clause can change the phase.
 const simplePhase = /[,;—–]\s*только\s+первые\s+(\d+)\s+(?:день|дня|дней)\.?$/iu;
 const phaseHint = /(?<!\p{L})(?:только\s+перв\p{L}*|(?:в\s+течение|на\s+протяжении|перв\p{L}*)\s+(?:\d+|\p{L}+)\s+(?:день|дня|дней|дни|сутки|суток)|(?:с|до|по)\s+\d+(?:[-–]\p{L}+)?\s+(?:день|дня|дней|дни|сутки|суток)|(?:\d+|перв\p{L}+)\s+(?:день|дня|дней|сутки|суток))(?!\p{L})/iu;
+const dayNotationHint = /(?<![\p{L}\d])(?:дни\s+\d+|\d+\s+дн)(?![\p{L}\d])/iu;
+const hasPhaseHint = (dose: string) => phaseHint.test(dose) || dayNotationHint.test(dose);
+// Nonconsecutive days cannot be expressed as a single interval or a parity dose.
+const dayIntervalHint = /(?<!\p{L})(?:через\s+(?:\d+\s+)?|(?:каждые|раз\s+в)\s+\d+\s+)(?:день|дня|дней|дн)(?![\p{L}\d])/iu;
+const dayListHint = /(?<!\p{L})дни\s+\d+(?:\s*[-–—−]\s*\d+)?(?:\s*[,/]\s*|\s+и\s+)\d+(?![\p{L}\d])/iu;
 type DraftEntry = { source: string; spec: Spec };
 const labelAndText = /^\*\*([^*]+?):\*\*[ \t]*(.*)$|^\*\*([^*]+?)\*\*[ \t]*:[ \t]*(.*)$/u;
 
@@ -147,16 +152,22 @@ export function parseDraft(raw: string): { rows: number; entries: DraftEntry[] }
 
   const groups = new Map<string, Spec['slots']>();
   const manualReview = new Map<string, string[]>();
+  const manualRecreation = new Set<string>();
   for (const [time, name, dose, ...other] of slots) {
-    if (!name || !dose || other.length || !/^\d{2}:\d{2}$/u.test(time)) {
+    if (!name || !dose || other.length || !/^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(time)) {
       throw new ScheduleError('Нераспознанная строка ежедневного графика.');
     }
     const list = groups.get(name) ?? [];
+    if (dayIntervalHint.test(dose) || dayListHint.test(dose)) {
+      manualRecreation.add(name);
+      groups.set(name, list);
+      continue;
+    }
     const phase = simplePhase.exec(dose);
     const throughDay = Number(phase?.[1]);
     const beforePhase = phase ? dose.slice(0, phase.index).trim() : dose;
-    const parsedPhase = Boolean(phase && beforePhase && throughDay >= 1 && throughDay <= 1500 && !phaseHint.test(beforePhase));
-    if (!parsedPhase && phaseHint.test(dose)) {
+    const parsedPhase = Boolean(phase && beforePhase && throughDay >= 1 && throughDay <= 1500 && !hasPhaseHint(beforePhase));
+    if (!parsedPhase && hasPhaseHint(dose)) {
       const ambiguous = manualReview.get(name) ?? [];
       ambiguous.push(`Слот ${time}: задай дозу и границы фазы вручную. Исходная строка: ${dose}`);
       manualReview.set(name, ambiguous);
@@ -207,15 +218,26 @@ export function parseDraft(raw: string): { rows: number; entries: DraftEntry[] }
     if (label && matched.has(label)) throw new ScheduleError('Неоднозначное соответствие между графиком и курсами.');
     if (label) matched.add(label);
     let times = (label && groups.get(label)) || [];
+    const recreate = label !== undefined && manualRecreation.has(label);
+    // Keep every original row, but withhold all slots so a partial course cannot be activated as imported.
+    const originalSlots = recreate
+      ? slots.filter(([, slotName]) => slotName === label).map(([time, , dose]) => `${time}: ${dose}`)
+      : [];
     const related = warnings.filter(w => !w.unresolved && w.targets.has(normalizedName(name)));
     const ambiguous = (label && manualReview.get(label)) || [];
-    const note = [...related.map(w => w.text || 'По курсу осталось открытое уточнение.'), ...ambiguous];
+    const note = related.map(w => w.text || 'По курсу осталось открытое уточнение.');
+    if (recreate) {
+      note.unshift('График по отдельным дням не перенесён. Сверь исходное назначение, воссоздай курс вручную с явно заданными днями и проверь расписание перед активацией.',
+        ...originalSlots);
+    } else {
+      note.push(...ambiguous);
+    }
     if (globalWarnings.length) {
       note.push('Открытые уточнения, не привязанные к одному курсу. Сверь их перед активацией:',
         ...globalWarnings.map(w => [w.label, w.text].filter(Boolean).join(': ') || 'Пустой пункт в разделе уточнений.'));
     }
     let length: Spec['length'];
-    let gated = ambiguous.length > 0;
+    let gated = recreate || ambiguous.length > 0;
     const days = /^(\d+) (?:день|дня|дней)$/u.exec(course);
     const months = /^(\d+) (?:месяц|месяца|месяцев)$/u.exec(course);
     if (days) {
@@ -223,7 +245,7 @@ export function parseDraft(raw: string): { rows: number; entries: DraftEntry[] }
     } else if (months) {
       length = { kind: 'months', count: Number(months[1]) };
     } else if (course === '3 месяца, по 21 дню в месяц') {
-      if (times.length) throw new ScheduleError('Неоднозначный формат циклического курса: есть строки в ежедневном графике.');
+      if (label) throw new ScheduleError('Неоднозначный формат циклического курса: есть строки в ежедневном графике.');
       const texts = instructions.filter(p => p.name === normalizedName(name)).map(p => p.text);
       const dose = texts.length === 1 && texts[0].length <= 800 ? texts[0] : '';
       length = { kind: 'cycles', starts: ['', '', ''] };
@@ -238,13 +260,13 @@ export function parseDraft(raw: string): { rows: number; entries: DraftEntry[] }
       throw new ScheduleError('Не удалось однозначно определить длительность курса.');
     }
 
-    if (!times.length) throw new ScheduleError('У курса не найдено расписание.');
+    if (!times.length && !recreate) throw new ScheduleError('У курса не найдено расписание.');
     const doseText = times.flatMap(s => [s.dose, s.oddDose ?? '']);
     const doseRequires = doseText.some(s => /только после.{0,25}(уточн|подтвержд)|уточнить доз/iu.test(s));
-    const injection = [...doseText, ...ambiguous].some(s => /внутримышечно/iu.test(s));
+    const injection = [...doseText, ...ambiguous, ...originalSlots].some(s => /внутримышечно/iu.test(s));
     if (injection) note.unshift('Инъекции выполняет медицинский работник.');
     const spec = checkedSpec({
-      name, length, slots: times, approvalRequired: gated || doseRequires || related.length > 0 || globalWarnings.length > 0,
+      name, length, slots: recreate ? [] : times, approvalRequired: gated || doseRequires || related.length > 0 || globalWarnings.length > 0,
       approved: false, injection, note: note.join('\n'),
     }, false);
     return { source: sourceKey(normalizedName(name)), spec };

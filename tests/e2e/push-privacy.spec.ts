@@ -51,7 +51,7 @@ test('reads back the saved privacy preference after the write response is lost',
  const control=privacyToggle(page);
  const status=page.waitForResponse('**/api/push/status');
  await control.click();
- expect(await (await status).json()).toEqual({enabled:true,detailed:true});
+ expect(await (await status).json()).toMatchObject({enabled:true,detailed:true});
  await expect(control).toBeChecked();
  await expect(control).toBeEnabled();
  await expect(retryStatus(page)).toHaveCount(0);

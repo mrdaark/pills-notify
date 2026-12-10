@@ -97,9 +97,10 @@ export function useQuery<T>(path: string, live = false) {
     const visibleAndOnline = () => document.visibilityState === 'visible' && navigator.onLine;
     function refreshVisible() {
       if (!visibleAndOnline()) return;
+      // Foreground observations require a fresh read before enabling actions.
+      setNeedsSync(true);
       if (inflight.current?.epoch === networkEpoch.current) {
         // A newer foreground observation supersedes the older snapshot.
-        setNeedsSync(true);
         refreshPending.current = true;
       } else refresh();
     }

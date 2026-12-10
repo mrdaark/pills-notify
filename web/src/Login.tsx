@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {api,ApiError,type Info} from './api.js';
 
-export function Login({expired,blocked,onLogin}:{expired:boolean;blocked:boolean;onLogin:(info:Info)=>void}){
+export function Login({expired,blocked,revokeUnknown,onLogin}:{expired:boolean;blocked:boolean;revokeUnknown:boolean;onLogin:(info:Info)=>void}){
  const [pending,setPending]=useState(false),[error,setError]=useState('');
  const busy=useRef(false),heading=useRef<HTMLHeadingElement>(null),password=useRef<HTMLInputElement>(null);
  useEffect(()=>{heading.current?.focus();},[]);
@@ -25,6 +25,7 @@ export function Login({expired,blocked,onLogin}:{expired:boolean;blocked:boolean
  return <main className="login" id="main"><section className="panel stack" aria-labelledby="login-title">
   <h1 id="login-title" ref={heading} tabIndex={-1}>Вход</h1>
   {expired&&<p role="status" className="notice">Сеанс завершён. Войди снова, чтобы открыть приложение.</p>}
+  {revokeUnknown&&<p role="alert" className="notice error">Сеанс завершён. Не удалось подтвердить отключение всех устройств. После входа проверь список устройств.</p>}
   <form method="post" className="stack" onSubmit={submit}>
    <label>Имя пользователя<input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required readOnly={pending||blocked}/></label>
    <label>Пароль<input ref={password} name="password" type="password" autoComplete="current-password" required readOnly={pending||blocked}/></label>

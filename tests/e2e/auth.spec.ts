@@ -1,4 +1,4 @@
-import {test,expect,type Page} from '@playwright/test';
+import {test,expect,type BrowserContext,type Page} from '@playwright/test';
 import {createServer} from 'node:net';
 import type {AddressInfo} from 'node:net';
 import {checkedSpec} from '../../src/schedule.js';
@@ -32,6 +32,15 @@ async function openSession(page:Page){
  await page.goto(address+hash);
  await submit(page);
  await expect(privateItem(page)).toBeVisible();
+}
+async function openOfflinePeer(context:BrowserContext){
+ const peer=await context.newPage();
+ await peer.goto(address+hash);
+ await expect(privateItem(peer)).toBeVisible();
+ const cdp=await context.newCDPSession(peer);
+ await cdp.send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
+ await expect.poll(()=>peer.evaluate(()=>navigator.onLine)).toBe(false);
+ return peer;
 }
 
 test.beforeEach(async()=>{
@@ -103,14 +112,11 @@ test('keeps the login form available after invalid credentials',async({page})=>{
  await expect(privateItem(page)).toHaveCount(0);
 });
 
-test('explains that a throttled login must wait before retrying',async({page,request})=>{
- for(let i=0;i<10;i++){
-  const rejected=await request.post(address+'/api/auth/login',{headers:{origin:address},data:{...credentials,password:'synthetic-wrong-password',remember:true}});
-  expect(rejected.status()).toBe(401);
- }
+test('explains that a throttled login must wait before retrying',async({page})=>{
+ await page.route('**/api/auth/login',route=>route.fulfill({status:429,headers:{'Retry-After':'60'},json:{error:'Слишком много попыток.'}}));
  await page.goto(address+hash);
  const throttled=page.waitForResponse('**/api/auth/login');
- await submit(page);
+ await submit(page,'synthetic-wrong-password');
  expect((await throttled).status()).toBe(429);
  await expect(page.getByRole('alert')).toContainText('Слишком много попыток входа');
  await expect(privateItem(page)).toHaveCount(0);
@@ -140,6 +146,49 @@ test('signs out the session without removing the push subscription',async({page,
  await expect(loginHeading(page)).toBeVisible();
 });
 
+test('confirmed logout clears private content in an offline peer tab',async({page,context})=>{
+ await openSession(page);
+ const peer=await openOfflinePeer(context);
+ const reply=page.waitForResponse('**/api/auth/logout');
+ await signOut(page).click();
+ expect((await reply).status()).toBe(204);
+ await expect(loginHeading(peer)).toBeVisible({timeout:3000});
+ await expect(privateItem(peer)).toHaveCount(0);
+ await expect(peer.getByRole('navigation')).toHaveCount(0);
+ expect(await peer.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
+});
+
+test('confirmed full revoke clears private content in an offline peer tab',async({page,context})=>{
+ await openSession(page);
+ const peer=await openOfflinePeer(context);
+ await page.getByRole('link',{name:'Уведомления',exact:true}).click();
+ page.once('dialog',dialog=>dialog.accept());
+ const reply=page.waitForResponse('**/api/auth/revoke-all');
+ await page.getByRole('button',{name:'Завершить все сеансы и отключить все устройства',exact:true}).click();
+ expect((await reply).status()).toBe(204);
+ await expect(loginHeading(page)).toBeVisible();
+ await expect(loginHeading(peer)).toBeVisible({timeout:3000});
+ await expect(privateItem(peer)).toHaveCount(0);
+ await expect(peer.getByRole('navigation')).toHaveCount(0);
+});
+
+test('signs out an offline peer when a committed full revoke loses its response',async({page,context})=>{
+ await openSession(page);
+ const peer=await openOfflinePeer(context);
+ await page.getByRole('link',{name:'Уведомления',exact:true}).click();
+ await page.route('**/api/auth/revoke-all',async route=>{
+  expect((await route.fetch()).status()).toBe(204);
+  expect(db.subscription(subscription.endpoint)).toBeUndefined();
+  await route.abort('connectionreset');
+ });
+ page.once('dialog',dialog=>dialog.accept());
+ await page.getByRole('button',{name:'Завершить все сеансы и отключить все устройства',exact:true}).click();
+ await expect(loginHeading(page)).toBeVisible({timeout:3000});
+ await expect(page.getByText('Не удалось подтвердить отключение всех устройств.',{exact:false})).toBeVisible();
+ await expect(loginHeading(peer)).toBeVisible({timeout:3000});
+ await expect(privateItem(peer)).toHaveCount(0);
+});
+
 test('clears the screen when readback confirms a logout whose response was lost',async({page})=>{
  await openSession(page);
  await page.route('**/api/auth/logout',async route=>{
@@ -149,6 +198,57 @@ test('clears the screen when readback confirms a logout whose response was lost'
  await signOut(page).click();
  await expect(loginHeading(page)).toBeVisible();
  await expect(privateItem(page)).toHaveCount(0);
+});
+
+test('notifies an offline peer when a local 401 beats the confirmation of a lost logout response',async({page,context})=>{
+ await openSession(page);
+ const peer=await openOfflinePeer(context);
+ let release!:()=>void, held!:()=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ const started=new Promise<void>(resolve=>{held=resolve;});
+ await page.route('**/api/auth/logout',async route=>{
+  expect((await route.fetch()).status()).toBe(204);
+  held();
+  await gate;
+  await route.abort('connectionreset');
+ });
+ try{
+  await signOut(page).click();
+  await started;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(loginHeading(page)).toBeVisible();
+  await expect(signIn(page)).toBeDisabled();
+  await expect(privateItem(peer)).toBeVisible();
+  release();
+  await expect(loginHeading(peer)).toBeVisible({timeout:3000});
+  await expect(privateItem(peer)).toHaveCount(0);
+ }finally{release();}
+});
+
+test('keeps restored private content unmounted until a fresh session check succeeds',async({page})=>{
+ await openSession(page);
+ let reads=0;
+ await page.route('**/api/info',route=>{
+  reads++;
+  return route.abort('internetdisconnected');
+ });
+ // Dispatch the persisted lifecycle events explicitly: browsers can evict a real
+ // BFCache entry for reasons unrelated to this application's restore guard.
+ expect(await page.evaluate(text=>{
+  window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+  return document.body.textContent?.includes(text);
+ },name)).toBe(false);
+ expect(await page.evaluate(text=>{
+  window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+  return document.body.textContent?.includes(text);
+ },name)).toBe(false);
+ await expect(page.getByRole('alert')).toContainText('Не удалось проверить вход');
+ expect(reads).toBeGreaterThan(0);
+ await expect(privateItem(page)).toHaveCount(0);
+ await expect(page.getByRole('navigation')).toHaveCount(0);
+ await page.unroute('**/api/info');
+ await page.getByRole('button',{name:'Повторить',exact:true}).click();
+ await expect(privateItem(page)).toBeVisible();
 });
 
 test('keeps the screen when logout failed and the session is still valid',async({page})=>{

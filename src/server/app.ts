@@ -1,6 +1,6 @@
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {resolve} from 'node:path';
-import Fastify from 'fastify';
+import Fastify,{type FastifyRequest} from 'fastify';
 import fastifyStatic from '@fastify/static';
 import {z} from 'zod';
 import {date,localDate,ScheduleError} from '../schedule.js';
@@ -13,10 +13,27 @@ import {sessions} from './sessions.js';
 type Options={origin:string;user:string;password:string;publicKey:string;send?:Sender;staticRoot?:string;now?:()=>number};
 const publicAssets=/^\/(?:index\.html|sw\.js|manifest\.webmanifest|(?:assets|icons)\/[^?#]+)?$/u;
 const loginData=z.strictObject({username:z.string().min(1).max(1024),password:z.string().min(1).max(8192),remember:z.boolean()});
+function deviceName(agent:string|undefined){
+ if(!agent)return 'Устройство';
+ if(agent.includes('Android'))return 'Android';
+ if(/iPhone|iPad/u.test(agent))return 'iPhone / iPad';
+ if(agent.includes('Windows'))return 'Windows';
+ if(agent.includes('Macintosh'))return 'Mac';
+ if(agent.includes('Linux'))return 'Linux';
+ return 'Устройство';
+}
 const revision=z.object({spec:z.record(z.string(),z.unknown()),activate:z.boolean(),revision:z.number().int().nonnegative(),effective:z.enum(['today','tomorrow'])});
+class SessionRequired extends Error {}
+
 export function app(store:Store,o:Options){
  const server=Fastify({bodyLimit:64*1024,logger:false});
  const auth=sessions(store.raw,o), clock=o.now??Date.now;
+ // Check the cookie again under the same SQLite write lock as the mutation.
+ // Body parsing and other hooks can yield after the early onRequest check.
+ const protectedWrite=<T,>(req:FastifyRequest,write:()=>T)=>store.raw.transaction(()=>{
+  if(!auth.authorized(req.headers.cookie,clock()))throw new SessionRequired();
+  return write();
+ }).immediate();
  const info=()=>({zone:store.zone,today:localDate(clock(),store.zone),publicKey:o.publicKey});
  const previewKey=randomBytes(32);
  function signPreview(id:string,p:Revision,preview:ReturnType<Store['preview']>){
@@ -40,6 +57,7 @@ export function app(store:Store,o:Options){
    return reply.code(403).send({error:'Источник запроса не совпадает с адресом приложения.'});
  });
  server.setErrorHandler((err,request,reply)=>{
+  if(err instanceof SessionRequired)return reply.code(401).send({error:'Требуется вход.'});
   if(err instanceof z.ZodError)return reply.code(400).send({error:'Проверь данные запроса.'});
   if(err instanceof ScheduleError)return reply.code(400).send({error:err.message});
   if(err instanceof Conflict)return reply.code(409).send({error:err.message});
@@ -58,10 +76,15 @@ export function app(store:Store,o:Options){
   return reply.header('Set-Cookie',outcome.cookie).send(info());
  });
  server.post(logout,async(req,reply)=>reply.header('Set-Cookie',auth.logout(req.headers.cookie)).code(204).send());
+ server.post('/api/auth/revoke-all',async(req,reply)=>{
+  const expired=auth.revokeAll(req.headers.cookie,clock());
+  if(!expired)return reply.code(401).send({error:'Требуется вход.'});
+  return reply.header('Set-Cookie',expired).code(204).send();
+ });
  server.get('/api/info', async()=>info());
  server.get('/api/day', async req=>store.dayCards(z.object({date}).parse(req.query).date,clock()));
  server.get('/api/courses',async()=>store.list(clock()));
- server.post('/api/courses',async(req,reply)=>reply.code(201).send(store.create(req.body)));
+ server.post('/api/courses',async(req,reply)=>reply.code(201).send(protectedWrite(req,()=>store.create(req.body))));
  server.post('/api/courses/:id/preview',async req=>{
   const id=param(req.params), change=revision.parse(req.body);
   const preview=store.preview(id,change,clock());
@@ -69,18 +92,18 @@ export function app(store:Store,o:Options){
  });
  server.put('/api/courses/:id',async req=>{
   const id=param(req.params),{previewToken,...change}=revision.extend({previewToken:z.string().regex(/^[0-9a-f]{64}$/).optional()}).parse(req.body);
-  return store.revise(id,change,clock(),preview=>{
+  return protectedWrite(req,()=>store.revise(id,change,clock(),preview=>{
    const expected=signPreview(id,change,preview);
    if(!previewToken||!timingSafeEqual(Buffer.from(previewToken,'hex'),Buffer.from(expected,'hex')))
     throw new Conflict('Изменения больше не совпадают с предпросмотром. Открой предпросмотр заново.');
-  });
+  }));
  });
  server.put('/api/intake/:id',async req=>{
   const payload=req.body;
   if(payload&&typeof payload==='object'&&'markedAt' in payload&&!('markRevision' in payload))
    throw new Conflict('Интерфейс обновился. Перезагрузи страницу перед отметкой.');
   const {status,...expected}=z.object({status:z.enum(['taken','skipped']).nullable(),version:z.number().int().nonnegative(),markRevision:z.number().int().nonnegative()}).parse(req.body);
-  return store.mark(param(req.params),status,clock(),expected);
+  return protectedWrite(req,()=>store.mark(param(req.params),status,clock(),expected));
  });
  server.post(takeAction,{bodyLimit:1024},async(req,reply)=>{
   const {token}=z.strictObject({token:z.string().regex(/^[A-Za-z0-9_-]{43}$/u)}).parse(req.body);
@@ -88,17 +111,28 @@ export function app(store:Store,o:Options){
   return reply.code(204).send();
  });
  server.get('/api/push/diagnostics',async()=>pushDiagnostics(store.raw,clock()));
+ server.get('/api/push/devices',async()=>store.devices());
+ server.delete('/api/push/devices/:id',async(req,reply)=>{
+  const {id}=z.object({id:z.string().regex(/^[a-f0-9]{64}$/u)}).parse(req.params);
+  protectedWrite(req,()=>store.removeDevice(id));
+  return reply.code(204).send();
+ });
  server.post('/api/push/subscriptions',async(req,reply)=>{
   const s=pushSchema.parse(req.body);
   if(!o.send)return reply.code(503).send({error:'Сервер Web Push пока не настроен.'});
-  store.putSubscription(s,clock());return {enabled:true,detailed:s.detailed};
+  const privacyChange=Object.hasOwn(req.body as object,'detailed');
+  return protectedWrite(req,()=>{
+   const old=store.subscription(s.endpoint);
+   if(privacyChange&&(!old||old.keys.auth!==s.keys.auth||old.keys.p256dh!==s.keys.p256dh))
+    throw new Conflict('Подписка отключена или изменилась. Подключи уведомления заново.');
+   store.putSubscription({...s,deviceName:old?.deviceName??deviceName(req.headers['user-agent'])},clock());
+   return store.subscriptionStatus(s.endpoint);
+  });
  });
- server.post('/api/push/status',async req=>{
-  const sub=store.subscription(z.object({endpoint}).parse(req.body).endpoint);
-  return {enabled:Boolean(sub),detailed:sub?.detailed===true};
- });
+ server.post('/api/push/status',async req=>store.subscriptionStatus(z.object({endpoint}).parse(req.body).endpoint));
  server.delete('/api/push/subscriptions',async req=>{
-  store.removeSubscription(z.object({endpoint}).parse(req.body).endpoint);return {enabled:false};
+  const url=z.object({endpoint}).parse(req.body).endpoint;
+  return protectedWrite(req,()=>{store.removeSubscription(url);return {enabled:false};});
  });
  server.post('/api/push/test',async(req,reply)=>{
   const url=z.object({endpoint}).parse(req.body).endpoint;

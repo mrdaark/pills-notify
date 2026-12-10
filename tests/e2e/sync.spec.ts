@@ -52,6 +52,7 @@ test('refreshes a second tab on focus, visibility, reconnect and the visible pol
   try {
    await a.clock.runFor(28_000); // Second polling tick, start a slow response.
    await expect.poll(()=>calls).toBe(1);
+   await expect(a.getByRole('button',{name:'Принял',exact:true})).toBeEnabled();
    revise('Четвёртая доза',3);
    await a.clock.runFor(31_000); // Third tick must not interrupt that refresh.
    expect(calls).toBe(1);
@@ -60,17 +61,27 @@ test('refreshes a second tab on focus, visibility, reconnect and the visible pol
   await a.unroute('**/api/day?*');
   let finish!: () => void;
   const hanging = new Promise<void>(r=>{finish=r;});
-  let hangingStarted = false;
+  let hangingReads = 0;
   await a.route('**/api/day?*',async route=>{
-   hangingStarted=true;
+   hangingReads++;
    await hanging;
    await route.continue().catch(()=>{});
   });
   try {
    await a.evaluate(()=>window.dispatchEvent(new Event('focus')));
-   await expect.poll(()=>hangingStarted).toBe(true);
+   await expect.poll(()=>hangingReads).toBe(1);
+   await expect(a.getByRole('button',{name:'Принял',exact:true})).toBeDisabled({timeout:750});
+   await a.evaluate(()=>{
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+   });
    await a.clock.runFor(46_000);
-   await expect(a.getByRole('alert').filter({hasText:'Не удалось обновить график. Сервер не ответил вовремя'})).toBeVisible();
+   await expect.poll(()=>hangingReads).toBe(2); // Superseded timeout starts one coalesced follow-up.
+   const timeout=a.getByRole('alert').filter({hasText:'Не удалось обновить график. Сервер не ответил вовремя'});
+   await expect(timeout).toHaveCount(0);
+   await expect(a.getByRole('button',{name:'Принял',exact:true})).toBeDisabled();
+   await a.clock.runFor(46_000);
+   await expect(timeout).toBeVisible();
    await expect(a.getByRole('button',{name:'Принял',exact:true})).toBeDisabled();
   } finally {finish();}
  }finally{await context.close();await server.close();db.raw.close();}

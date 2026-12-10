@@ -96,12 +96,17 @@ it('rotates a session on login without logging out other browsers',async()=>{
  }finally{await server.close();db.raw.close();}
 });
 
-it('throttles failed login attempts across app restart and recovers after the fixed window',async()=>{
+it('does not lock out the owner after ten failures but enforces the higher global cap across restarts',async()=>{
  const db=new Store(':memory:','UTC');let now=time, server=start(db,()=>now);
  try{
-  for(let i=0;i<10;i++)expect((await login(server,true,'wrong-synthetic-password')).statusCode).toBe(401);
+  const fail=()=>login(server,true,'wrong-synthetic-password');
+  for(let i=0;i<10;i++)expect((await fail()).statusCode).toBe(401);
+  expect((await login(server)).statusCode).toBe(200);
+  for(let i=10;i<120;i++)expect((await fail()).statusCode).toBe(401);
   await server.close();server=start(db,()=>now);
-  const denied=await login(server);expect(denied.statusCode).toBe(429);expect(denied.headers['retry-after']).toBe('300');
+  const denied=await login(server);
+  expect(denied.statusCode).toBe(429);expect(denied.headers['retry-after']).toBe('300');
+  expect((await fail()).statusCode).toBe(429);
   now+=5*60_000;expect((await login(server)).statusCode).toBe(200);
  }finally{await server.close();db.raw.close();}
 });

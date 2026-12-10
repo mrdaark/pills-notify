@@ -14,7 +14,8 @@
     "start": "node --env-file-if-exists=.env dist/src/server/main.js",
     "worker": "node --env-file-if-exists=.env dist/src/server/worker.js",
     "import:draft": "node --env-file-if-exists=.env dist/scripts/import-draft.js",
-    "backup": "node --env-file-if-exists=.env dist/scripts/backup.js"
+    "backup": "node --env-file-if-exists=.env dist/scripts/backup.js",
+    "restore": "node --env-file-if-exists=.env dist/scripts/backup.js --restore"
   },
   "dependencies": {
     "@fastify/static": "^11.0.0",

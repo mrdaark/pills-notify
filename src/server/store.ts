@@ -8,7 +8,8 @@ import {checkedSpec,date,lastDay,localDate,occurrences,plusDays,ScheduleError,st
 const BEFORE_HISTORY=-8_000_000_000_000_000;
 type Row={id:string;spec:string;revision:number};
 type PushActionRow={event_id:string;version:number;mark_revision:number;expires_at:number};
-export type DeviceSubscription=PushSubscription & {detailed?:boolean};
+export type DeviceSubscription=PushSubscription & {detailed?:boolean;deviceName?:string};
+const deviceId=(endpoint:string,created:number)=>createHash('sha256').update(JSON.stringify([endpoint,created])).digest('hex');
 const actionHash=(token:string)=>createHash('sha256').update(token).digest();
 type Version={course_id:string;revision:number;effective:number;eligible_from:number;spec:string};
 export type Mark='taken'|'skipped';
@@ -209,6 +210,23 @@ export class Store {
  subscription(endpoint:string):DeviceSubscription|undefined {
   const row=this.raw.prepare('SELECT value FROM subscriptions WHERE endpoint=?').pluck().get(endpoint) as string|undefined;
   return row?JSON.parse(row):undefined;
+ }
+ subscriptionStatus(endpoint:string){
+  const row=this.raw.prepare('SELECT value,created FROM subscriptions WHERE endpoint=?').get(endpoint) as {value:string;created:number}|undefined;
+  if(!row)return {enabled:false,detailed:false};
+  return {enabled:true,detailed:(JSON.parse(row.value) as DeviceSubscription).detailed===true,deviceId:deviceId(endpoint,row.created)};
+ }
+ devices(){
+  const rows=this.raw.prepare('SELECT endpoint,value,created FROM subscriptions ORDER BY created DESC,endpoint').all() as {endpoint:string;value:string;created:number}[];
+  return rows.map(({endpoint,value,created})=>{
+   const {deviceName,detailed}=JSON.parse(value) as DeviceSubscription;
+   return {id:deviceId(endpoint,created),name:deviceName??'Устройство',detailed:detailed===true,createdAt:new Date(created).toISOString()};
+  });
+ }
+ removeDevice(id:string){
+  const rows=this.raw.prepare('SELECT endpoint,created FROM subscriptions').all() as {endpoint:string;created:number}[];
+  const row=rows.find(({endpoint,created})=>deviceId(endpoint,created)===id);
+  if(row)this.removeSubscription(row.endpoint);
  }
  removeSubscription(endpoint:string){this.raw.prepare('DELETE FROM subscriptions WHERE endpoint=?').run(endpoint);}
 }

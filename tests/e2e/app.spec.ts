@@ -34,7 +34,11 @@ test.beforeEach(async({context})=>{
   const c=db.create(spec); db.revise(c.id,{spec,activate:true,effective:'today',revision:c.revision},fixed-3_600_000);
  }
 });
-test.afterEach(async()=>{if(api)await api.close();if(db?.raw.open)db.raw.close();});
+test.afterEach(async({context})=>{
+ await context.close();
+ if(api)await api.close();
+ if(db?.raw.open)db.raw.close();
+});
 test('marks individual events from the same time and persists after reload',async({page})=>{
  await page.goto(address);
  const a=page.getByRole('article').filter({hasText:'Альфа'}), b=page.getByRole('article').filter({hasText:'Бета'});
