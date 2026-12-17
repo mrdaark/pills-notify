@@ -227,18 +227,19 @@ test('serves the linked manifest, activates the real service worker and never pr
  expect(result.errors).toEqual([]);
  const manifest=JSON.parse(result.data!);
  expect(manifest).toMatchObject({name:'Таблеточки',id:'/',display:'standalone',theme_color:'#090f1d'});
+ // Android Chromium chooses maskable before any for the WebAPK splash.
+ // Do not reintroduce a padded candidate, even alongside the unpadded PNGs.
+ expect(manifest.icons.map(({purpose,sizes}:{purpose:string;sizes:string})=>({purpose,sizes}))).toEqual([
+  {purpose:'any',sizes:'192x192'},{purpose:'any',sizes:'512x512'},
+ ]);
  for(const icon of manifest.icons){
   const response=await page.request.get(new URL(icon.src,address).href);
   expect(response.status()).toBe(200);
   expect(response.headers()['content-type']).toBe('image/png');
   const {size,height,corner,top,bottom,left,right}=await iconPixels(page,icon.src);
   expect(icon.sizes).toBe(`${size}x${height}`);
-  if(icon.purpose==='any'){
-   expect(corner[3]).toBe(0);
-   for(const edge of [top,bottom,left,right])expect(edge[3]).toBeGreaterThan(240);
-  }else if(icon.purpose==='maskable'){
-   for(const edge of [corner,top,bottom,left,right])expect(edge).toEqual([9,15,29,255]);
-  }
+  expect(corner[3]).toBe(0);
+  for(const edge of [top,bottom,left,right])expect(edge[3]).toBeGreaterThan(240);
  }
  await page.getByRole('link',{name:'Уведомления',exact:true}).click();
  await expect(page.getByText('Сервер Web Push пока не настроен.')).toBeVisible();
