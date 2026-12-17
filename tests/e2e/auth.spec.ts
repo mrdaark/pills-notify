@@ -1,4 +1,4 @@
-import {test,expect,type BrowserContext,type Page} from '@playwright/test';
+import {test,expect,request,type BrowserContext,type Page} from '@playwright/test';
 import {createServer} from 'node:net';
 import type {AddressInfo} from 'node:net';
 import {checkedSpec} from '../../src/schedule.js';
@@ -165,19 +165,121 @@ test('confirmed full revoke clears private content in an offline peer tab',async
  page.once('dialog',dialog=>dialog.accept());
  const reply=page.waitForResponse('**/api/auth/revoke-all');
  await page.getByRole('button',{name:'Завершить все сеансы и отключить все устройства',exact:true}).click();
- expect((await reply).status()).toBe(204);
+ expect((await reply).status()).toBe(200);
  await expect(loginHeading(page)).toBeVisible();
  await expect(loginHeading(peer)).toBeVisible({timeout:3000});
  await expect(privateItem(peer)).toHaveCount(0);
  await expect(peer.getByRole('navigation')).toHaveCount(0);
 });
 
-test('signs out an offline peer when a committed full revoke loses its response',async({page,context})=>{
+test('recovers full revocation after a lost response and hides a different offline session',async({page,context})=>{
+ await openSession(page);
+ const peer=await openOfflinePeer(context);
+ const separate=await request.newContext();
+ try{
+  const login=await separate.post(address+'/api/auth/login',{headers:{origin:address},data:{...credentials,remember:true}});
+  expect(login.status()).toBe(200);
+  await context.addCookies((await separate.storageState()).cookies);
+  await page.reload();await expect(privateItem(page)).toBeVisible();
+  await page.getByRole('link',{name:'Уведомления',exact:true}).click();
+  const attempts:string[]=[];
+  await page.route('**/api/auth/revoke-all',async route=>{
+   attempts.push(route.request().postData()??'');
+   const response=await route.fetch();expect(response.status()).toBe(200);
+   expect(db.subscription(subscription.endpoint)).toBeUndefined();
+   if(attempts.length===1)await route.abort('connectionreset');
+   else await route.fulfill({response});
+  });
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'Завершить все сеансы и отключить все устройства',exact:true}).click();
+  await expect(loginHeading(peer)).toBeVisible({timeout:3000});
+  await expect(privateItem(peer)).toHaveCount(0);
+  await expect(loginHeading(page)).toBeVisible();
+  await expect(page.getByText('Не удалось подтвердить отключение всех устройств.',{exact:false})).toHaveCount(0);
+  expect(attempts).toEqual([attempts[0],attempts[0]]);
+  expect(JSON.parse(attempts[0]).operationId).toBeTruthy();
+ }finally{await separate.dispose();}
+});
+
+test('an old offline client receives the legacy signal for a confirmed new-client logout',async({page,context})=>{
+ await openSession(page);
+ const old=await context.newPage();
+ // This is the wire contract of the previous release, without a v2 listener.
+ await old.route('**/legacy-auth-test',route=>route.fulfill({contentType:'text/html',body:'<main>Старое расписание</main>'}));
+ await old.goto(address+'/legacy-auth-test');
+ await old.evaluate(()=>{
+  const bus=new BroadcastChannel('pills-notify:auth');
+  bus.onmessage=event=>{if(event.data==='signed-out')document.querySelector('main')!.textContent='Вход';};
+ });
+ const cdp=await context.newCDPSession(old);
+ await cdp.send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
+ await expect.poll(()=>old.evaluate(()=>navigator.onLine)).toBe(false);
+ await signOut(page).click();await expect(loginHeading(page)).toBeVisible();
+ await expect(old.getByText('Вход',{exact:true})).toBeVisible();
+});
+
+test('a legacy logout hides an offline updated tab and rechecks on reconnect',async({page,context})=>{
+ await openSession(page);
+ const peer=await openOfflinePeer(context);
+ const response=await context.request.post(address+'/api/auth/logout',{headers:{origin:address}});
+ expect(response.status()).toBe(204);
+ await page.evaluate(()=>{
+  const bus=new BroadcastChannel('pills-notify:auth');bus.postMessage('signed-out');bus.close();
+ });
+ await expect(privateItem(peer)).toHaveCount(0,{timeout:3000});
+ const cdp=await context.newCDPSession(peer);
+ await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1});
+ await expect(loginHeading(peer)).toBeVisible({timeout:3000});
+});
+
+test('an ambiguous legacy signal does not terminate a newer valid session',async({page,context})=>{
+ await openSession(page);
+ const sender=await context.newPage();await sender.goto(address);
+ let release!:()=>void, held!:()=>void;
+ const gate=new Promise<void>(r=>{release=r;}), started=new Promise<void>(r=>{held=r;});
+ await page.route('**/api/info',async route=>{
+  const response=await route.fetch();expect(response.status()).toBe(200);held();await gate;await route.fulfill({response});
+ });
+ try{
+  await sender.evaluate(()=>{
+   const bus=new BroadcastChannel('pills-notify:auth');bus.postMessage('signed-out');bus.close();
+  });
+  await started;
+  await expect(privateItem(page)).toHaveCount(0);
+  release();
+  await expect(privateItem(page)).toBeVisible();
+  await expect(loginHeading(page)).toHaveCount(0);
+ }finally{release();}
+});
+
+test('a later legacy sign-out supersedes an already pending successful check',async({page,context})=>{
+ await openSession(page);
+ const sender=await context.newPage();await sender.goto(address);
+ const announce=()=>sender.evaluate(()=>{
+  const bus=new BroadcastChannel('pills-notify:auth');bus.postMessage('signed-out');bus.close();
+ });
+ let release!:()=>void, held!:()=>void;
+ const gate=new Promise<void>(r=>{release=r;}), started=new Promise<void>(r=>{held=r;});
+ await page.route('**/api/info',async route=>{
+  const response=await route.fetch();expect(response.status()).toBe(200);held();await gate;await route.fulfill({response});
+ },{times:1});
+ try{
+  await announce();await started;
+  await expect(privateItem(page)).toHaveCount(0);
+  expect((await context.request.post(address+'/api/auth/logout',{headers:{origin:address}})).status()).toBe(204);
+  await announce();
+  await expect(loginHeading(page)).toBeVisible({timeout:3000});
+  release();
+  await expect(privateItem(page)).toHaveCount(0);
+ }finally{release();}
+});
+
+test('signs out a same-session offline peer if all revoke replies are lost',async({page,context})=>{
  await openSession(page);
  const peer=await openOfflinePeer(context);
  await page.getByRole('link',{name:'Уведомления',exact:true}).click();
  await page.route('**/api/auth/revoke-all',async route=>{
-  expect((await route.fetch()).status()).toBe(204);
+  expect((await route.fetch()).status()).toBe(200);
   expect(db.subscription(subscription.endpoint)).toBeUndefined();
   await route.abort('connectionreset');
  });
@@ -262,7 +364,7 @@ test('keeps the screen when logout failed and the session is still valid',async(
  await expect(loginHeading(page)).toBeVisible();
 });
 
-test('prevents a new login while an older logout can still clear the cookie',async({page})=>{
+test('prevents a new login while its logout confirmation is in flight',async({page})=>{
  await openSession(page);
  let release!:()=>void, held!:()=>void;
  const gate=new Promise<void>(resolve=>{release=resolve;});
@@ -285,6 +387,130 @@ test('prevents a new login while an older logout can still clear the cookie',asy
   await expect(signIn(page)).toBeEnabled();
   await submit(page);
   await expect(privateItem(page)).toBeVisible();
+ }finally{release();}
+});
+
+test('late logout response cannot erase a login completed in another tab',async({page,context})=>{
+ await openSession(page);
+ let release!:()=>void, held!:()=>void;
+ const gate=new Promise<void>(r=>{release=r;}), started=new Promise<void>(r=>{held=r;});
+ await page.route('**/api/auth/logout',async route=>{
+  const response=await route.fetch();expect(response.status()).toBe(204);held();await gate;await route.fulfill({response});
+ });
+ try{
+  await signOut(page).click();await started;
+  const peer=await context.newPage();await openSession(peer);
+  const done=page.waitForResponse('**/api/auth/logout');release();await done;
+  await expect(loginHeading(page)).toBeVisible();
+  expect((await context.request.get(address+'/api/info')).status()).toBe(200);
+  await expect(privateItem(peer)).toBeVisible();
+ }finally{release();}
+});
+
+for(const variant of ['logout','confirmed revoke','lost revoke replies'] as const){
+ test(`${variant} completion respects a newer session already adopted by the initiating tab`,async({page,context})=>{
+  const all=variant!=='logout', lose=variant==='lost revoke replies';
+  await openSession(page);
+  const old=await openOfflinePeer(context);
+  const standalone=await request.newContext();
+  async function replaceCookie(){
+   const response=await standalone.post(address+'/api/auth/login',{headers:{origin:address},data:{...credentials,remember:true}});
+   expect(response.status()).toBe(200);
+   const {sessionTag}=await response.json();
+   await context.addCookies((await standalone.storageState()).cookies);
+   return sessionTag as string;
+  }
+  let release!:()=>void, held!:()=>void;
+  const gate=new Promise<void>(r=>{release=r;}), started=new Promise<void>(r=>{held=r;});
+  try{
+   if(all){
+    // The offline peer and initiating tab display two different old sessions.
+    await replaceCookie();await page.reload();await expect(privateItem(page)).toBeVisible();
+    await page.getByRole('link',{name:'Уведомления',exact:true}).click();
+    page.once('dialog',dialog=>dialog.accept());
+   }
+   await page.route(all?'**/api/auth/revoke-all':'**/api/auth/logout',async route=>{
+    const response=await route.fetch();expect(response.status()).toBe(all?200:204);
+    held();await gate;
+    if(lose)await route.abort('connectionreset');else await route.fulfill({response});
+   });
+   await (all?page.getByRole('button',{name:'Завершить все сеансы и отключить все устройства',exact:true}):signOut(page)).click();
+   await started;
+   const newTag=await replaceCookie();
+   const updated=page.waitForResponse(async response=>response.url().endsWith('/api/info')&&response.ok()&&(await response.json()).sessionTag===newTag);
+   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+   await updated;
+   await expect(page.getByRole('navigation')).toBeVisible();
+   const freshPeer=await context.newPage();await freshPeer.goto(address+hash);
+   await expect(privateItem(freshPeer)).toBeVisible();
+   release();
+   await expect(loginHeading(old)).toBeVisible({timeout:3000});
+   await expect(privateItem(old)).toHaveCount(0);
+   await expect(signOut(page)).toBeEnabled();
+   await expect(loginHeading(page)).toHaveCount(0);
+   await expect(privateItem(freshPeer)).toBeVisible();
+   expect((await context.request.get(address+'/api/info')).status()).toBe(200);
+  }finally{release();await standalone.dispose();}
+ });
+}
+
+test('full revocation also clears offline peers displaying a different revoked session',async({page,context})=>{
+ await openSession(page);
+ const peer=await openOfflinePeer(context);
+ // Create a distinct server session in the same scope without replacing the
+ // cookie while issuing it. Only the initiating tab adopts it on reload.
+ const other=await request.newContext();
+ try{
+  const result=await other.post(address+'/api/auth/login',{headers:{origin:address},data:{...credentials,remember:true}});
+  expect(result.status()).toBe(200);
+  await context.addCookies((await other.storageState()).cookies);
+  await page.reload();await expect(privateItem(page)).toBeVisible();
+  await page.getByRole('link',{name:'Уведомления',exact:true}).click();
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'Завершить все сеансы и отключить все устройства',exact:true}).click();
+  await expect(loginHeading(page)).toBeVisible();
+  await expect(loginHeading(peer)).toBeVisible({timeout:3000});
+  await expect(privateItem(peer)).toHaveCount(0);
+ }finally{await other.dispose();}
+});
+
+test('a remote revocation detected by one tab clears its offline peer',async({page,context,browser})=>{
+ await openSession(page);
+ const peer=await openOfflinePeer(context);
+ const other=await browser.newContext();
+ try{
+  const login=await other.request.post(address+'/api/auth/login',{headers:{origin:address},data:{...credentials,remember:true}});
+  expect(login.status()).toBe(200);
+  expect((await other.request.post(address+'/api/auth/revoke-all',{headers:{origin:address}})).status()).toBe(204);
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(loginHeading(page)).toBeVisible({timeout:3000});
+  await expect(loginHeading(peer)).toBeVisible({timeout:3000});
+  await expect(privateItem(peer)).toHaveCount(0);
+ }finally{await other.close();}
+});
+
+test('a delayed 401 in one tab does not clear a tab already showing a new session',async({page,context})=>{
+ await openSession(page);
+ let release!:()=>void, held!:()=>void;
+ const gate=new Promise<void>(r=>{release=r;}), started=new Promise<void>(r=>{held=r;});
+ await page.route('**/api/info',route=>route.abort('internetdisconnected'));
+ await page.route('**/api/day?*',async route=>{
+  const response=await route.fetch();expect(response.status()).toBe(401);held();await gate;await route.fulfill({response});
+ },{times:1});
+ try{
+  await context.clearCookies();
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await started;
+  const peer=await context.newPage();await openSession(peer);
+  await peer.evaluate(()=>{
+   const bus=new BroadcastChannel('pills-notify:auth:v2');
+   bus.onmessage=({data})=>{if(data?.type==='invalidate'){document.documentElement.dataset.receivedInvalidation='yes';bus.close();}};
+  });
+  release();
+  await expect(loginHeading(page)).toBeVisible({timeout:3000});
+  await expect(peer.locator('html')).toHaveAttribute('data-received-invalidation','yes');
+  await expect(privateItem(peer)).toBeVisible();
+  await expect(loginHeading(peer)).toHaveCount(0);
  }finally{release();}
 });
 

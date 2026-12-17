@@ -6,7 +6,7 @@ import type {PushSubscription} from 'web-push';
 import {checkedSpec,date,lastDay,localDate,occurrences,plusDays,ScheduleError,startOfDay,validZone,withMedicineForm,type MedicineForm,type Occurrence,type Spec} from '../schedule.js';
 
 const BEFORE_HISTORY=-8_000_000_000_000_000;
-type Row={id:string;spec:string;revision:number};
+type Row={id:string;source:string|null;spec:string;revision:number};
 type PushActionRow={event_id:string;version:number;mark_revision:number;expires_at:number};
 export type DeviceSubscription=PushSubscription & {detailed?:boolean;deviceName?:string};
 const deviceId=(endpoint:string,created:number)=>createHash('sha256').update(JSON.stringify([endpoint,created])).digest('hex');
@@ -17,12 +17,14 @@ export type Event=Occurrence & {version:number;eligibleFrom:number;mark:Mark|nul
 // A card may use course metadata for its icon without changing the occurrence.
 export type DayCard=Event & { displayForm?: Exclude<MedicineForm,'unknown'|'injection'> };
 export type MarkVersion=Pick<Event,'version'|'markRevision'>;
-export type Course={id:string;spec:Spec;revision:number;active:boolean;lastDate:string|null;hasFutureRevision:boolean};
+export type Course={id:string;spec:Spec;revision:number;active:boolean;lastDate:string|null;hasFutureRevision:boolean;recurrenceReviewRequired?:true};
 export type Revision={spec:unknown;activate:boolean;effective:'today'|'tomorrow';revision:number};
 export class Conflict extends Error {}
 export class NotFound extends Error {}
 const compare=(a:Event,b:Event)=>a.at-b.at||a.name.localeCompare(b.name,'ru')||a.id.localeCompare(b.id);
 const clone=(o:Occurrence,v:Version):Event=>({...o,version:v.revision,eligibleFrom:v.eligible_from,mark:null,markedAt:null,markRevision:0});
+// Persisted provenance covers both new and legacy drafts without rewriting any course or version.
+const needsRecurrenceReview=(row:Row,versions:Version[])=>versions.length===0&&row.source?.startsWith('md:');
 
 export class Store {
  readonly raw:Database.Database;
@@ -51,7 +53,7 @@ export class Store {
    }catch(e){this.raw.close();throw e;}
  }
  private row(id:string):Row {
-  const row=this.raw.prepare('SELECT id,spec,revision FROM courses WHERE id=?').get(id) as Row|undefined;
+  const row=this.raw.prepare('SELECT id,source,spec,revision FROM courses WHERE id=?').get(id) as Row|undefined;
   if(!row) throw new NotFound('Курс не найден.'); return row;
  }
  private versions(id:string):Version[] {
@@ -59,15 +61,16 @@ export class Store {
  }
  private project(row:Row,now:number):Course {
   const versions=this.versions(row.id), spec=withMedicineForm(JSON.parse(row.spec) as Spec);
-  return {id:row.id,spec,revision:row.revision,active:versions.length>0,lastDate:lastDay(spec),hasFutureRevision:versions.some(x=>x.effective>now)};
+  return {id:row.id,spec,revision:row.revision,active:versions.length>0,lastDate:lastDay(spec),hasFutureRevision:versions.some(x=>x.effective>now),
+   ...(needsRecurrenceReview(row,versions)?{recurrenceReviewRequired:true as const}:{})};
  }
  list(now=Date.now()):Course[] {
-  return (this.raw.prepare('SELECT id,spec,revision FROM courses ORDER BY rowid').all() as Row[]).map(row=>this.project(row,now));
+  return (this.raw.prepare('SELECT id,source,spec,revision FROM courses ORDER BY rowid').all() as Row[]).map(row=>this.project(row,now));
  }
  create(input:unknown,source?:string):Course {
   const spec=checkedSpec(input,false), id=randomUUID();
   return this.raw.transaction(()=>{
-   if(source){const row=this.raw.prepare('SELECT id,spec,revision FROM courses WHERE source=?').get(source) as Row|undefined;if(row)return this.project(row,Date.now());}
+   if(source){const row=this.raw.prepare('SELECT id,source,spec,revision FROM courses WHERE source=?').get(source) as Row|undefined;if(row)return this.project(row,Date.now());}
    this.raw.prepare('INSERT INTO courses(id,source,spec) VALUES (?,?,?)').run(id,source??null,JSON.stringify(spec));
    return this.project(this.row(id),Date.now());
   }).immediate();
@@ -126,6 +129,12 @@ export class Store {
   incoming.approvalRequired=old.approvalRequired||incoming.approvalRequired;
   const activate=patch.activate||versions.length>0;
   const spec=checkedSpec(incoming,activate), today=localDate(now,this.zone);
+  // This attestation belongs to this activation payload/preview only, never to the saved draft.
+  if(activate&&needsRecurrenceReview(row,versions)){
+   const input=patch.spec;
+   if(!input||typeof input!=='object'||!('recurrenceConfirmed' in input)||input.recurrenceConfirmed!==true)
+    throw new ScheduleError('Сверь с исходным назначением и подтверди ежедневное повторение слотов.');
+  }
   const effectiveDate=patch.effective==='tomorrow'?plusDays(today,1):today;
   const cutoff=patch.effective==='tomorrow'?startOfDay(effectiveDate,this.zone):now;
   const version:Version={course_id:id,revision:row.revision+1,

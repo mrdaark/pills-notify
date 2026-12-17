@@ -14,7 +14,7 @@ const statusOrder=Object.keys(statusNames);
 const startOf=(c:Course)=>c.spec.length.kind==='cycles'?c.spec.length.starts[0]||c.spec.start:c.spec.start;
 function statusOf(c:Course,today:string):keyof typeof statusNames{
  if(c.active)return c.lastDate&&c.lastDate<today?'completed':'active';
- return c.spec.approvalRequired&&!c.spec.approved?'review':'draft';
+ return c.recurrenceReviewRequired||(c.spec.approvalRequired&&!c.spec.approved)?'review':'draft';
 }
 type CourseFilters={status:keyof typeof statusNames|'all';form:Spec['form']|'all';length:Spec['length']['kind']|'all';sort:keyof typeof sortNames};
 const defaults:CourseFilters={status:'all',form:'all',length:'all',sort:'added'};
@@ -82,11 +82,15 @@ function Editor({course,info,close,saved}:{course:Course;info:Info;close:()=>voi
  const [spec,setSpec]=useState<Spec>(()=>structuredClone(course.spec));
  const [effective,setEffective]=useState<'today'|'tomorrow'>(course.active?'tomorrow':'today');
  const [activate,setActivate]=useState(course.active), [preview,setPreview]=useState<Preview|null>(null);
+ const [recurrenceConfirmed,setRecurrenceConfirmed]=useState(false);
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
  const originButton=useRef<HTMLButtonElement|null>(null);
- const update=(patch:Partial<Spec>)=>{setSpec(s=>({...s,...patch}));setPreview(null);setError('');};
+ const update=(patch:Partial<Spec>)=>{
+  setSpec(s=>({...s,...patch}));setPreview(null);setError('');
+  if('slots' in patch||'length' in patch||'start' in patch)setRecurrenceConfirmed(false);
+ };
  const slot=(i:number,patch:Partial<Spec['slots'][number]>)=>update({slots:spec.slots.map((s,n)=>n===i?{...s,...patch}:s)});
- const payload:Revision={activate,effective,spec,revision:course.revision};
+ const payload:Revision={activate,effective,spec:activate&&recurrenceConfirmed?{...spec,recurrenceConfirmed:true}:spec,revision:course.revision};
  const requiresPreview=activate||course.active;
  function dismissPreview(){
   setPreview(null);requestAnimationFrame(()=>originButton.current?.focus({preventScroll:true}));
@@ -116,6 +120,7 @@ function Editor({course,info,close,saved}:{course:Course;info:Info;close:()=>voi
   {error&&<p className="notice error" role="alert">{error}</p>}
   <fieldset className="editor-fields stack" disabled={busy} aria-label="Параметры курса">
   {spec.note&&<p className="notice preserve">{spec.note}</p>}
+  {course.recurrenceReviewRequired&&<p className="notice" id="recurrence-review">В расписании каждый слот повторяется ежедневно в заданное время {spec.length.kind==='cycles'?'в пределах каждого 21-дневного цикла':'в пределах курса'} с учётом границ фазы. Доза по чётным и нечётным числам не меняет частоту. Сверь это с исходным назначением. Если нужное повторение нельзя точно задать в редакторе, не активируй курс.</p>}
   <label>Название<input value={spec.name} maxLength={120} required onChange={e=>update({name:e.target.value})}/></label>
   <fieldset className="form-picker"><legend>Форма препарата</legend><div className="form-choices">
    {(['tablet','capsule','injection','suppository'] as const).map(form=><button type="button" key={form} aria-pressed={spec.form===form} onClick={()=>{const next=spec.form===form?'unknown':form;update({form:next,injection:next==='injection'});}}><FormIcon form={form} decorative/>{formNames[form]}</button>)}
@@ -142,6 +147,7 @@ function Editor({course,info,close,saved}:{course:Course;info:Info;close:()=>voi
   </fieldset>)}
   <button type="button" disabled={spec.slots.length>=16} onClick={()=>update({slots:[...spec.slots,blankSlot()]})}>Добавить слот</button>
   {spec.approvalRequired&&<label className="check"><input type="checkbox" checked={spec.approved} onChange={e=>update({approved:e.target.checked})}/> Уточнения по назначению получены, схема подтверждена</label>}
+  {course.recurrenceReviewRequired&&<label className="check"><input type="checkbox" aria-describedby="recurrence-review" checked={recurrenceConfirmed} onChange={e=>{setRecurrenceConfirmed(e.target.checked);setPreview(null);setError('');}}/> Ежедневное повторение слотов сверено с исходным назначением и соответствует ему</label>}
   {!course.active&&<label className="check"><input type="checkbox" checked={activate} onChange={e=>{setActivate(e.target.checked);setPreview(null);setError('');}}/> Активировать курс после сохранения</label>}
   {activate&&<label>Когда применить<select value={effective} onChange={e=>{setEffective(e.target.value as 'today'|'tomorrow');setPreview(null);setError('');}}><option value="today">Сегодня, только к будущим приёмам</option><option value="tomorrow">Завтра</option></select></label>}
   </fieldset>

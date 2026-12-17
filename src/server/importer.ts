@@ -70,6 +70,9 @@ const hasPhaseHint = (dose: string) => phaseHint.test(dose) || dayNotationHint.t
 // Nonconsecutive days cannot be expressed as a single interval or a parity dose.
 const dayIntervalHint = /(?<!\p{L})(?:через\s+(?:\d+\s+)?|(?:каждые|раз\s+в)\s+\d+\s+)(?:день|дня|дней|дн)(?![\p{L}\d])/iu;
 const dayListHint = /(?<!\p{L})дни\s+\d+(?:\s*[-–—−]\s*\d+)?(?:\s*[,/]\s*|\s+и\s+)\d+(?![\p{L}\d])/iu;
+// These known patterns require manual reconstruction. Unrecognized wording still gets
+// the same mandatory review as every Markdown draft (enforced by Store).
+const recurrenceHint = /(?<!\p{L})(?:еженедельно|раз\s+в\s+неделю|по\s+(?:понедельникам|вторникам|средам|четвергам|пятницам|субботам|воскресеньям)|каждые\s+\d+\s+(?:час|часа|часов|суток)|через\s+сутки)(?!\p{L})/iu;
 type DraftEntry = { source: string; spec: Spec };
 const labelAndText = /^\*\*([^*]+?):\*\*[ \t]*(.*)$|^\*\*([^*]+?)\*\*[ \t]*:[ \t]*(.*)$/u;
 
@@ -158,7 +161,7 @@ export function parseDraft(raw: string): { rows: number; entries: DraftEntry[] }
       throw new ScheduleError('Нераспознанная строка ежедневного графика.');
     }
     const list = groups.get(name) ?? [];
-    if (dayIntervalHint.test(dose) || dayListHint.test(dose)) {
+    if (dayIntervalHint.test(dose) || dayListHint.test(dose) || recurrenceHint.test(dose)) {
       manualRecreation.add(name);
       groups.set(name, list);
       continue;
@@ -227,7 +230,7 @@ export function parseDraft(raw: string): { rows: number; entries: DraftEntry[] }
     const ambiguous = (label && manualReview.get(label)) || [];
     const note = related.map(w => w.text || 'По курсу осталось открытое уточнение.');
     if (recreate) {
-      note.unshift('График по отдельным дням не перенесён. Сверь исходное назначение, воссоздай курс вручную с явно заданными днями и проверь расписание перед активацией.',
+      note.unshift('График с нестандартным повторением не перенесён. Сверь исходное назначение. Воссоздай курс вручную, только если его можно точно задать в редакторе, и проверь расписание перед активацией.',
         ...originalSlots);
     } else {
       note.push(...ambiguous);

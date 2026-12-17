@@ -108,7 +108,7 @@ it('recognizes old raw keys without overwriting an active course or matching man
  try{
   const {spec}=parseDraft(plan()).entries[0];
   const legacy=store.create(spec,legacyKey(spec.name));
-  store.revise(legacy.id,{spec:{...spec,start},activate:true,effective:'today',revision:0},Date.parse(`${start}T00:00:00Z`));
+  store.revise(legacy.id,{spec:{...spec,start,recurrenceConfirmed:true},activate:true,effective:'today',revision:0},Date.parse(`${start}T00:00:00Z`));
   expect(saveDrafts(store,parseDraft(plan('Другой текст','альфа')).entries)).toBe(0);
   expect(store.list()[0]).toMatchObject({id:legacy.id,active:true,revision:1,spec:{slots:[{dose:'Тест'}]}});
   store.create({...spec,name:'Бета'});

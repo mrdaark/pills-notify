@@ -58,6 +58,30 @@ test('reads back the saved privacy preference after the write response is lost',
  expect(db.subscription(endpoint)?.detailed).toBe(true);
 });
 
+test('a background devices refresh reconciles a remotely disconnected browser',async({page})=>{
+ await page.clock.install({time:fixed});
+ await page.reload();
+ await expect(page.getByRole('heading',{name:'Подключены',exact:true})).toBeVisible();
+ await expect(page.getByText('это устройство',{exact:false})).toBeVisible();
+ db.removeSubscription(endpoint);
+ let release!:()=>void;
+ const gate=new Promise<void>(r=>{release=r;});
+ await page.route('**/api/push/status',async route=>{await gate;await route.continue().catch(()=>{});},{times:1});
+ const verified=page.waitForResponse('**/api/push/status',{timeout:5000}).catch(()=>null);
+ try{
+  await page.clock.runFor(30_000);
+  await expect(page.getByText('Нет подключённых устройств.',{exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Статус подписки уточняется',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Тестовый пуш',exact:true})).toHaveCount(0);
+  await expect(privacyToggle(page)).toHaveCount(0);
+  release();
+  const status=await verified;
+  expect(status,'the devices list must trigger a status check').not.toBeNull();
+  expect(await status!.json()).toMatchObject({enabled:false});
+  await expect(page.getByRole('heading',{name:'Не подключены',exact:true})).toBeVisible();
+ }finally{release();}
+});
+
 for(const trigger of ['manual retry','browser focus','network reconnect'] as const){
  test(`recovers an indeterminate privacy preference on ${trigger}`,async({page,context})=>{
   const control=privacyToggle(page);

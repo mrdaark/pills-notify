@@ -13,6 +13,7 @@ import {sessions} from './sessions.js';
 type Options={origin:string;user:string;password:string;publicKey:string;send?:Sender;staticRoot?:string;now?:()=>number};
 const publicAssets=/^\/(?:index\.html|sw\.js|manifest\.webmanifest|(?:assets|icons)\/[^?#]+)?$/u;
 const loginData=z.strictObject({username:z.string().min(1).max(1024),password:z.string().min(1).max(8192),remember:z.boolean()});
+const revokeData=z.strictObject({operationId:z.uuidv4(),sessionTag:z.string().length(64).regex(/^[a-f0-9]+$/u)});
 function deviceName(agent:string|undefined){
  if(!agent)return 'Устройство';
  if(agent.includes('Android'))return 'Android';
@@ -42,7 +43,7 @@ export function app(store:Store,o:Options){
   return createHmac('sha256',previewKey).update(proof).digest('hex');
  }
  const testAfter=new Map<string,number>();
- const takeAction='/api/push/action/take', login='/api/auth/login', logout='/api/auth/logout';
+ const takeAction='/api/push/action/take', login='/api/auth/login', logout='/api/auth/logout', revokeAll='/api/auth/revoke-all';
  server.addHook('onRequest',async (req,reply)=>{
   reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff')
    .header('Referrer-Policy','no-referrer').header('X-Frame-Options','DENY')
@@ -51,7 +52,9 @@ export function app(store:Store,o:Options){
   const route=req.routeOptions.url;
   // Public assets are matched only on the static plugin route, never on a private API route.
   if(read&&route==='/*'&&publicAssets.test(req.url.split('?')[0]))return;
-  const publicPost=req.method==='POST'&&(route===takeAction||route===login||route===logout);
+  // Full revocation authenticates a first execution inside its transaction; an
+  // exact receipt lookup may succeed after the original cookie has been revoked.
+  const publicPost=req.method==='POST'&&(route===takeAction||route===login||route===logout||route===revokeAll);
   if(!publicPost&&!auth.authorized(req.headers.cookie,clock()))return reply.code(401).send({error:'Требуется вход.'});
   if(!read&&req.method!=='OPTIONS'&&req.headers.origin!==o.origin)
    return reply.code(403).send({error:'Источник запроса не совпадает с адресом приложения.'});
@@ -73,15 +76,28 @@ export function app(store:Store,o:Options){
   if(outcome.kind==='limited')return reply.header('Retry-After',outcome.retry).code(429).send({error:'Слишком много попыток. Попробуй позже.'});
   if(outcome.kind==='stale')return reply.code(503).send({error:'Настройки входа изменились. Попробуй позже.'});
   if(outcome.kind==='invalid')return reply.code(401).send({error:'Неверное имя пользователя или пароль.'});
-  return reply.header('Set-Cookie',outcome.cookie).send(info());
+  return reply.header('Set-Cookie',outcome.cookie).send({...info(),sessionTag:outcome.sessionTag,scope:outcome.scope,replacedTag:outcome.replacedTag});
  });
- server.post(logout,async(req,reply)=>reply.header('Set-Cookie',auth.logout(req.headers.cookie)).code(204).send());
- server.post('/api/auth/revoke-all',async(req,reply)=>{
-  const expired=auth.revokeAll(req.headers.cookie,clock());
-  if(!expired)return reply.code(401).send({error:'Требуется вход.'});
-  return reply.header('Set-Cookie',expired).code(204).send();
+ server.post(logout,async(req,reply)=>{
+  // Revocation is authoritative. Never send a late cookie deletion that might
+  // remove a new login installed in another tab while this reply was in flight.
+  auth.logout(req.headers.cookie);
+  return reply.code(204).send();
  });
- server.get('/api/info', async()=>info());
+ server.post(revokeAll,{bodyLimit:1024},async(req,reply)=>{
+  const operation=req.body===undefined?undefined:revokeData.parse(req.body);
+  const outcome=auth.revokeAll(req.headers.cookie,clock,operation);
+  if(outcome.kind==='unauthorized')throw new SessionRequired();
+  if(outcome.kind==='conflict')throw new Conflict('Запрос отзыва доступа не совпадает с исходным.');
+  // A late response must not delete a newer session cookie in the browser.
+  if(!operation)return reply.code(204).send();
+  return {revokedScope:outcome.revokedScope};
+ });
+ server.get('/api/info', async(req,reply)=>{
+  const session=auth.sessionView(req.headers.cookie,clock());
+  if(!session)return reply.code(401).send({error:'Требуется вход.'});
+  return {...info(),...session};
+ });
  server.get('/api/day', async req=>store.dayCards(z.object({date}).parse(req.query).date,clock()));
  server.get('/api/courses',async()=>store.list(clock()));
  server.post('/api/courses',async(req,reply)=>reply.code(201).send(protectedWrite(req,()=>store.create(req.body))));

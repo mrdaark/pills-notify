@@ -36,6 +36,11 @@ it('persists a remembered HTTPS session in SQLite across reopen and invalidates 
   const stored=db.raw.prepare('SELECT token_hash FROM auth_sessions').pluck().get();
   expect(stored).toMatch(/^[a-f0-9]{64}$/u);
   expect(session).not.toContain(stored);
+  const {sessionTag}=logged.json();
+  expect(sessionTag).toMatch(/^[a-f0-9]{64}$/u);
+  expect(sessionTag).not.toBe(stored);
+  expect((await info(server,session)).json()).toMatchObject({sessionTag});
+  expect((await info(server,session.replace(/=.*/u,`=${sessionTag.slice(0,43)}`))).statusCode).toBe(401);
   await server.close();db.raw.close();
   db=new Store(file,'UTC');server=start(db,()=>now);
   now+=29*24*hour;expect((await info(server,session)).statusCode).toBe(200);
@@ -74,7 +79,7 @@ it('uses a browser-session cookie for opt-out and revokes it on logout, with exa
   expect((await request(origin)).statusCode).toBe(403);
   expect((await info(server,first)).statusCode).toBe(200);
   const ended=await request(local);
-  expect(ended.statusCode).toBe(204);expect(ended.headers['set-cookie']).toMatch(/Max-Age=0/u);
+  expect(ended.statusCode).toBe(204);expect(ended.headers['set-cookie']).toBeUndefined();
   expect((await info(server,first)).statusCode).toBe(401);
   expect((await request(local)).statusCode).toBe(204);
   const second=cookie(await login(server,false,password,local));

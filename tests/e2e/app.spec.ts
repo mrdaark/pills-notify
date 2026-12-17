@@ -50,6 +50,8 @@ test('marks individual events from the same time and persists after reload',asyn
  await a.getByRole('button',{name:'Отменить отметку'}).click();await expect(a.getByRole('button',{name:'Принял',exact:true})).toBeVisible();
 });
 test('centers the app icon during loading without hiding existing data on refresh',async({page})=>{
+ const original=db.day(date).find(row=>row.name==='Альфа')!;
+ db.mark(original.id,'taken',fixed,original);
  await page.setViewportSize({width:320,height:700});
  let release!:()=>void;
  let gate=new Promise<void>(resolve=>{release=resolve;});
@@ -294,8 +296,64 @@ test('shows selected forms on Today for past slots and marks without changing hi
  await page.getByRole('link',{name:'История',exact:true}).click();
  await expect(a.getByRole('img',{name:'Форма не указана',exact:true})).toBeVisible();
  await expect(a.getByText('Принято',{exact:true})).toBeVisible();
- await expect(b.getByRole('img',{name:'Форма не указана',exact:true})).toBeVisible();
+ await expect(b).toHaveCount(0);
  expect(db.day(date).map(e=>[e.version,e.form,e.mark])).toEqual([[1,'unknown','taken'],[1,'unknown',null],[1,'injection',null]]);
+});
+test.describe('History journal',()=>{
+ test.use({timezoneId:'UTC'});
+ test('shows only today’s recorded statuses without Today’s edit controls',async({page})=>{
+  now=Date.parse(`${date}T09:00:00+03:00`);
+  await page.clock.install({time:now});
+  const spec={name:'Гамма',start:date,length:{kind:'days',count:1},slots:[{id:'dose',time:'08:00',dose:'Тест'}]};
+  const course=db.create(spec);db.revise(course.id,{spec,activate:true,effective:'today',revision:course.revision},fixed);
+  const a=db.day(date).find(row=>row.name==='Альфа')!, c=db.day(date).find(row=>row.name==='Гамма')!;
+  const stamp=Date.parse(`${date}T08:04:00+03:00`);
+  db.mark(a.id,'taken',stamp,a);db.mark(c.id,'skipped',stamp,c);
+  await page.goto(address);
+  const alpha=page.getByRole('article').filter({hasText:'Альфа'}), beta=page.getByRole('article').filter({hasText:'Бета'});
+  const gamma=page.getByRole('article').filter({hasText:'Гамма'});
+  await expect(beta.getByRole('button',{name:'Принял',exact:true})).toBeEnabled();
+  await expect(beta.getByRole('button',{name:'Пропустил',exact:true})).toBeEnabled();
+  await expect(alpha.getByRole('button',{name:'Действия с отметкой'})).toBeEnabled();
+  await page.getByRole('link',{name:'История',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'История'})).toBeVisible();
+  await expect(page.getByLabel('Дата',{exact:true})).toHaveValue(date);
+  await expect(alpha.getByText('Принято',{exact:true})).toBeVisible();
+  await expect(gamma.getByText('Пропущено',{exact:true})).toBeVisible();
+  await expect(beta).toHaveCount(0);
+  await expect(page.getByRole('article').getByRole('button')).toHaveCount(0);
+  await expect(alpha.locator('time')).toHaveText(/08:04/);
+  await expect(alpha.locator('time')).toHaveAttribute('datetime',new Date(stamp).toISOString());
+  await page.getByRole('link',{name:'Сегодня',exact:true}).click();
+  await expect(beta.getByRole('button',{name:'Принял',exact:true})).toBeEnabled();
+  await expect(alpha.getByRole('button',{name:'Действия с отметкой'})).toBeEnabled();
+ });
+ test('selects a different recorded day and shows an empty state for an unmarked schedule',async({page})=>{
+  const previousDate='2027-01-03', nextDate='2027-01-05';
+  const spec={name:'Вчерашняя запись',start:previousDate,length:{kind:'days',count:1},slots:[{id:'dose',time:'20:00',dose:'Тест'}]};
+  const course=db.create(spec);db.revise(course.id,{spec,activate:true,effective:'today',revision:course.revision},fixed);
+  const previous=db.day(previousDate).find(row=>row.courseId===course.id)!;
+  db.mark(previous.id,'taken',previous.at+60_000,previous);
+  const today=db.day(date).find(row=>row.name==='Альфа')!;
+  db.mark(today.id,'taken',fixed,today);
+  await page.goto(address+'/#/history');
+  const picker=page.getByLabel('Дата',{exact:true});
+  await expect(page.getByRole('heading',{name:'Альфа',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Следующий день',exact:true}).click();
+  await expect(picker).toHaveValue(nextDate);
+  await expect(page.getByRole('heading',{name:'Нет отметок',exact:true})).toBeVisible();
+  await expect(page.getByRole('article')).toHaveCount(0);
+  await picker.fill(previousDate);
+  await expect(page.getByRole('heading',{name:spec.name,exact:true})).toBeVisible();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await expect(page.getByRole('article').getByText('Принято',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Следующий день',exact:true}).click();
+  await expect(picker).toHaveValue(date);
+  await expect(page.getByRole('heading',{name:'Альфа',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Предыдущий день',exact:true}).click();
+  await expect(picker).toHaveValue(previousDate);
+  await expect(page.getByRole('heading',{name:spec.name,exact:true})).toBeVisible();
+ });
 });
 test('keeps short status badges beside the menu regardless of dose length',async({page})=>{
  const entries=[['Гамма','tablet','Тест','taken','Принято'],['Дельта','injection','Длинная тестовая инструкция '.repeat(5),'taken','Введено'],['Эпсилон','tablet','Демо','skipped','Пропущено']] as const;

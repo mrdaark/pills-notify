@@ -2,7 +2,7 @@ import {createContext,useCallback,useContext,useEffect,useRef,useState} from 're
 import type {Course,DayCard,Event,Revision} from '../../src/server/store.js';
 export type {Course,DayCard,Event,Revision};
 export type {Spec} from '../../src/schedule.js';
-export type Info={today:string;zone:string;publicKey:string};
+export type Info={today:string;zone:string;publicKey:string;sessionTag:string;scope:string;replacedTag?:string};
 export type Preview={effectiveDate:string;lastDate:string|null;before:Event[];after:Event[];alreadySent:boolean;replacesFuture:boolean;previewToken:string};
 export const message=(e:unknown)=>e instanceof Error?e.message:'Не удалось выполнить действие.';
 export const fmt=(d:string)=>new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeZone:'UTC'}).format(new Date(`${d}T12:00:00Z`));

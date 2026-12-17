@@ -2,7 +2,9 @@ import {chmodSync,copyFileSync,linkSync,lstatSync,mkdtempSync,rmSync,statSync} f
 import {dirname,join,resolve} from 'node:path';
 import Database from 'better-sqlite3';
 import {dataConfig} from '../src/server/config.js';
+import {revocationReceiptsKey} from '../src/server/sessions.js';
 import {Store} from '../src/server/store.js';
+import {snapshotApplicationId,validateSnapshot} from './backup-schema.js';
 
 const sidecars=['-wal','-shm','-journal'];
 const exists=(path:string)=>Boolean(lstatSync(path,{throwIfNoEntry:false}));
@@ -14,14 +16,9 @@ function requireNewDestination(path:string){
 }
 
 function scrubCopy(path:string,zone:string){
- // A legitimate snapshot always has a schema and a persisted zone. Do not initialize
- // a blank file or an unrelated database and report it as a successful recovery.
- const copy=new Database(path,{fileMustExist:true});
- try{
-  if(copy.pragma('integrity_check',{simple:true})!=='ok')throw new Error('SQLite integrity check failed.');
-  if(!copy.prepare("SELECT value FROM settings WHERE key='zone'").pluck().get())
-   throw new Error('Snapshot is missing the schedule time zone.');
- }finally{copy.close();}
+ // Validate the source schema before Store can migrate or initialize it.
+ const copy=new Database(path,{readonly:true,fileMustExist:true});
+ try{validateSnapshot(copy);}finally{copy.close();}
 
  // Migrate older snapshots and verify APP_TZ only on the private copy, never the source.
  const {raw:db}=new Store(path,zone);
@@ -34,7 +31,9 @@ function scrubCopy(path:string,zone:string){
             DELETE FROM auth_identity;
             DELETE FROM push_actions;
             DELETE FROM subscriptions;`); // Foreign keys also clear jobs, deliveries and push rejections.
+   db.prepare("DELETE FROM settings WHERE key IN ('auth_scope','worker_last_seen','worker_last_scan',?)").run(revocationReceiptsKey);
    if(db.prepare('PRAGMA foreign_key_check').get())throw new Error('Snapshot contains inconsistent foreign keys.');
+   db.pragma(`application_id = ${snapshotApplicationId}`);
   }).immediate();
   // Rebuild the file so freed pages from older snapshots do not retain access/device data.
   db.exec('VACUUM');

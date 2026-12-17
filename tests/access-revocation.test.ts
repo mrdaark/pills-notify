@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {expect,it} from 'vitest';
 import {app} from '../src/server/app.js';
 import {pump,type Sender} from '../src/server/queue.js';
@@ -5,6 +6,18 @@ import {Store} from '../src/server/store.js';
 
 const origin='https://demo.example.test',user='demo', password='synthetic-revocation-password';
 const day='2027-01-04', at=(time:string)=>Date.parse(`${day}T${time}Z`);
+const revokePath='/api/auth/revoke-all';
+const info=(server:ReturnType<typeof app>,cookie:string)=>server.inject({url:'/api/info',headers:{cookie}});
+async function operation(server:ReturnType<typeof app>,cookie:string){
+ const session=await info(server,cookie);
+ expect(session.statusCode).toBe(200);
+ const {sessionTag,scope}=session.json<{sessionTag:string;scope:string}>();
+ return {payload:{operationId:randomUUID(),sessionTag},scope};
+}
+const revoke=(server:ReturnType<typeof app>,payload:object,cookie?:string,source=origin)=>server.inject({
+ method:'POST',url:revokePath,headers:{origin:source,...(cookie?{cookie}:{})},payload,
+});
+const receiptValue=(db:Store)=>db.raw.prepare("SELECT value FROM settings WHERE key='auth_revoke_receipts'").pluck().get() as string|undefined;
 const device=(marker:string)=>({endpoint:`https://fcm.googleapis.com/fcm/send/testing-${marker}`,keys:{auth:Buffer.alloc(16,87).toString('base64url'),p256dh:Buffer.concat([Buffer.of(4),Buffer.alloc(64,23)]).toString('base64url')},detailed:true});
 function fixture(){
  const db=new Store(':memory:','UTC');let now=at('07:00');
@@ -93,7 +106,7 @@ it.each(['create','edit','mark'] as const)('rejects a protected %s write paused 
   }
   const write=first.inject({...input,payload,headers:{...headers,'x-test-hold':'yes'}}).then(response=>response);
   await waiting;
-  expect((await first.inject({method:'POST',url:'/api/auth/revoke-all',headers})).statusCode).toBe(204);
+  expect((await first.inject({method:'POST',url:revokePath,headers})).statusCode).toBe(204);
   resume();
   expect((await write).statusCode).toBe(401);
   expect(db.list().map(c=>c.spec.name)).toEqual(['Демо']);
@@ -105,18 +118,132 @@ it('fully revokes every session and subscription without changing the configured
  const {db,first,login,send,sent,clock}=fixture();
  try{
   const firstCookie=await login(),otherCookie=await login();
+  const {payload,scope}=await operation(first,firstCookie);
   db.putSubscription(device('lost'),at('07:00'));
   await pump(db,clock('08:00'),send);
-  const revoke=(cookie:string,source=origin)=>first.inject({method:'POST',url:'/api/auth/revoke-all',headers:{cookie,origin:source}});
-  expect((await revoke('')).statusCode).toBe(401);
-  expect((await revoke(firstCookie,'https://other.example.test')).statusCode).toBe(403);
-  const done=await revoke(firstCookie);
-  expect(done.statusCode).toBe(204);expect(done.headers['set-cookie']).toMatch(/Max-Age=0/u);
+  expect((await revoke(first,payload)).statusCode).toBe(401);
+  expect((await revoke(first,payload,otherCookie)).statusCode).toBe(401);
+  expect((await revoke(first,payload,firstCookie,'https://other.example.test')).statusCode).toBe(403);
+  const done=await revoke(first,payload,firstCookie);
+  expect(done.statusCode).toBe(200);expect(done.headers['set-cookie']).toBeUndefined();
+  expect(done.json()).toEqual({revokedScope:scope});
   for(const cookie of [firstCookie,otherCookie])expect((await first.inject({url:'/api/info',headers:{cookie}})).statusCode).toBe(401);
   expect(db.raw.prepare('SELECT count(*) FROM subscriptions').pluck().get()).toBe(0);
   const token=sent[0]?.dose?.token;expect(token).toBeDefined();
   expect((await first.inject({method:'POST',url:'/api/push/action/take',headers:{origin},payload:{token}})).statusCode).toBe(409);
   expect(db.list()).toHaveLength(1);
-  expect(await login()).toMatch(/^__Host-/u);
+  expect((await operation(first,await login())).scope).not.toBe(scope);
+ }finally{await first.close();db.raw.close();}
+});
+
+it('confirms exact retries across app instances without revoking a new login or push state',async()=>{
+ const {db,first,start,login,clock}=fixture();
+ let second:ReturnType<typeof app>|undefined;
+ try{
+  clock('09:00');
+  const old=await login(),{payload,scope}=await operation(first,old);
+  const responses=await Promise.all([revoke(first,payload,old),revoke(first,payload,old)]);
+  for(const response of responses){
+   expect(response.statusCode).toBe(200);
+   expect(response.json()).toEqual({revokedScope:scope});
+   expect(response.headers['set-cookie']).toBeUndefined();
+  }
+  const stored=receiptValue(db);
+  expect(stored).toBeDefined();
+  expect(stored).not.toContain(payload.operationId);
+  expect(stored).not.toContain(payload.sessionTag);
+  second=start();
+  const installed=await login(second), current=await operation(second,installed);
+  const fresh=device('fresh');
+  db.putSubscription(fresh,clock('09:00'));
+  const action=db.issuePushAction(fresh.endpoint,db.day(day)[1],at('09:00'))!;
+  for(const cookie of [old,undefined,installed]){
+   const replay=await revoke(second,payload,cookie);
+   expect(replay.statusCode).toBe(200);
+   expect(replay.json()).toEqual({revokedScope:scope});
+   expect(replay.headers['set-cookie']).toBeUndefined();
+  }
+  expect((await revoke(second,payload,undefined,'https://other.example.test')).statusCode).toBe(403);
+  expect((await second.inject({method:'POST',url:revokePath,payload})).statusCode).toBe(403);
+  expect((await revoke(second,{...payload,operationId:randomUUID()},installed)).statusCode).toBe(401);
+  expect((await revoke(second,{...payload,sessionTag:current.payload.sessionTag},installed)).statusCode).toBe(409);
+  expect((await info(second,installed)).json()).toMatchObject({scope:current.scope,sessionTag:current.payload.sessionTag});
+  expect(db.subscription(fresh.endpoint)).toBeDefined();
+  expect((await second.inject({method:'POST',url:'/api/push/action/take',headers:{origin},payload:{token:action}})).statusCode).toBe(204);
+ }finally{await second?.close();await first.close();db.raw.close();}
+});
+
+it('does not interpret malformed modern requests as legacy revocations',async()=>{
+ const {db,first,login}=fixture();
+ try{
+  const cookie=await login(),{payload}=await operation(first,cookie);
+  for(const body of [{},{operationId:payload.operationId},{...payload,operationId:'not-a-uuid'},
+   {...payload,sessionTag:payload.sessionTag+'\n'},{...payload,extra:true},[]]){
+   expect((await revoke(first,body,cookie)).statusCode).toBe(400);
+  }
+  expect((await first.inject({method:'POST',url:revokePath,headers:{origin,cookie,'content-type':'application/json'},payload:'null'})).statusCode).toBe(400);
+  expect((await info(first,cookie)).statusCode).toBe(200);
+  expect(receiptValue(db)).toBeUndefined();
+ }finally{await first.close();db.raw.close();}
+});
+
+it('accepts a legacy bodyless request only while its cookie is valid',async()=>{
+ const {db,first,login}=fixture();
+ try{
+  const cookie=await login(),{scope}=await operation(first,cookie);
+  const legacy=(cookie?:string)=>first.inject({method:'POST',url:revokePath,headers:{origin,...(cookie?{cookie}:{})}});
+  expect((await legacy()).statusCode).toBe(401);
+  const done=await legacy(cookie);
+  expect(done.statusCode).toBe(204);expect(done.body).toBe('');expect(done.headers['set-cookie']).toBeUndefined();
+  expect((await legacy(cookie)).statusCode).toBe(401);
+  expect(receiptValue(db)).toBeUndefined();
+  expect((await operation(first,await login())).scope).not.toBe(scope);
+ }finally{await first.close();db.raw.close();}
+});
+
+it('expires and prunes a receipt without extending it on replay or touching newer access',async()=>{
+ const {db,first,login,clock}=fixture();
+ try{
+  const original=await login(),{payload,scope}=await operation(first,original);
+  expect((await revoke(first,payload,original)).statusCode).toBe(200);
+  const fresh=await login();
+  clock('07:04:59');
+  expect((await revoke(first,payload)).json()).toEqual({revokedScope:scope});
+  clock('07:05');
+  const expired=await revoke(first,payload,fresh);
+  expect(expired.statusCode).toBe(401);expect(expired.headers['set-cookie']).toBeUndefined();
+  expect(receiptValue(db)).toBeUndefined();
+  expect((await info(first,fresh)).statusCode).toBe(200);
+ }finally{await first.close();db.raw.close();}
+});
+
+it('bounds receipt storage while retaining the newest operations',async()=>{
+ const {db,first,login}=fixture();
+ try{
+  const inputs=[];
+  for(let i=0;i<65;i++){
+   const cookie=await login(),{payload}=await operation(first,cookie);
+   inputs.push(payload);
+   expect((await revoke(first,payload,cookie)).statusCode).toBe(200);
+  }
+  expect(JSON.parse(receiptValue(db)!)).toHaveLength(64);
+  expect((await revoke(first,inputs[0])).statusCode).toBe(401);
+  expect((await revoke(first,inputs.at(-1)!)).statusCode).toBe(200);
+ }finally{await first.close();db.raw.close();}
+});
+
+it('rolls back access and scope changes when the receipt write fails',async()=>{
+ const {db,first,login}=fixture();
+ try{
+  const cookie=await login(),{payload,scope}=await operation(first,cookie), sub=device('rollback');
+  db.putSubscription(sub,at('07:00'));
+  db.raw.exec(`CREATE TRIGGER fail_receipt BEFORE INSERT ON settings WHEN NEW.key='auth_revoke_receipts'
+   BEGIN SELECT RAISE(ABORT,'test receipt failure'); END`);
+  expect((await revoke(first,payload,cookie)).statusCode).toBe(500);
+  expect((await info(first,cookie)).json()).toMatchObject({scope,sessionTag:payload.sessionTag});
+  expect(db.subscription(sub.endpoint)).toBeDefined();
+  expect((await revoke(first,payload)).statusCode).toBe(401);
+  db.raw.exec('DROP TRIGGER fail_receipt');
+  expect((await revoke(first,payload,cookie)).json()).toEqual({revokedScope:scope});
  }finally{await first.close();db.raw.close();}
 });

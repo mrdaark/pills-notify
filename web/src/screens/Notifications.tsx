@@ -13,6 +13,7 @@ export function Notifications({info,onRevokeAll}:{info:Info;onRevokeAll:()=>Prom
  const [sub,setSub]=useState<PushSubscription|null>(null),[enabled,setEnabled]=useState(false),[detailed,setDetailed]=useState<boolean|null>(false),[permission,setPermission]=useState<NotificationPermission>(supported?Notification.permission:'denied');
  const devices=useQuery<Device[]>('/push/devices',true);
  const [currentDevice,setCurrentDevice]=useState<string|undefined>();
+ const missingFromList=enabled&&Boolean(currentDevice&&devices.data&&!devices.data.some(d=>d.id===currentDevice));
  const diagnostics=useQuery<{workerLastSeen:string|null;lastSuccessfulPush:string|null;pendingJobs:number;failedJobs24h:number;missedJobs24h:number;activeSubscriptions:number}>('/push/diagnostics',true);
  const [pending,setPending]=useState(false),[error,setError]=useState(''),[feedback,setFeedback]=useState(''),[statusError,setStatusError]=useState('');
  const statusVersion=useRef(0), saving=useRef(false);
@@ -45,6 +46,11 @@ export function Notifications({info,onRevokeAll}:{info:Info;onRevokeAll:()=>Prom
   sync();window.addEventListener('focus',sync);window.addEventListener('online',sync);
   return ()=>{++statusVersion.current;window.removeEventListener('focus',sync);window.removeEventListener('online',sync);};
  },[refresh]);
+ useEffect(()=>{
+  // A fresh device list can contradict the local PushManager subscription after
+  // remote removal. Confirm with the status endpoint before offering actions.
+  if(supported&&missingFromList&&!devices.loading&&!devices.error&&!pending)void refresh();
+ },[missingFromList,devices.updatedAt,devices.loading,devices.error,pending,refresh]);
  async function changeDetails(value:boolean){
   if(!sub||!enabled||detailed===null||!startAction())return;
   const version=statusVersion.current;
@@ -100,16 +106,16 @@ export function Notifications({info,onRevokeAll}:{info:Info;onRevokeAll:()=>Prom
   try{await onRevokeAll();}finally{finishAction();}
  }
  return <><section className="title"><div><p className="kicker">Настройка</p><h1>Уведомления</h1><p className="muted">Для этого браузера и устройства.</p></div></section>
-  <section className="panel stack"><h2>{enabled?'Подключены':'Не подключены'}</h2>
+  <section className="panel stack"><h2>{missingFromList?'Статус подписки уточняется':enabled?'Подключены':'Не подключены'}</h2>
    {!supported?<p>Web Push недоступен. Открой приложение в Chrome на Android по HTTPS.</p>:<>
     {!info.publicKey&&<p className="notice">Сервер Web Push пока не настроен.</p>}
     {permission==='denied'&&<p className="notice">Уведомления запрещены. Проверь разрешения сайта и приложения в Android.</p>}
-    <div className="actions">{enabled?<><button className="primary" disabled={pending||!info.publicKey} onClick={()=>void run('test')}>Тестовый пуш</button><button disabled={pending} onClick={()=>void run('disable')}>Отключить</button></>:<button className="primary" disabled={pending||!info.publicKey||permission==='denied'} onClick={()=>void run('enable')}>Включить уведомления</button>}</div>
+    <div className="actions">{missingFromList?<button disabled={pending||devices.offline} onClick={()=>void refresh()}>Проверить подписку</button>:enabled?<><button className="primary" disabled={pending||!info.publicKey} onClick={()=>void run('test')}>Тестовый пуш</button><button disabled={pending} onClick={()=>void run('disable')}>Отключить</button></>:<button className="primary" disabled={pending||!info.publicKey||permission==='denied'} onClick={()=>void run('enable')}>Включить уведомления</button>}</div>
    </>}
    {error&&<p role="alert" className="notice error">{error}</p>}{feedback&&<p role="status" className="notice">{feedback}</p>}
-   {statusError&&detailed!==null&&<p role="alert" className="notice error">{statusError}</p>}
-   {enabled&&<label className="check"><input type="checkbox" checked={detailed===true} ref={input=>{if(input)input.indeterminate=detailed===null;}} disabled={pending||detailed===null||!sub||!info.publicKey} aria-describedby={detailed===null?'push-privacy-unknown':undefined} onChange={e=>void changeDetails(e.target.checked)}/> Показывать название и дозу</label>}
-   {enabled&&detailed===null&&<div className="notice"><p id="push-privacy-unknown" role="status">Не удалось подтвердить настройку приватности.</p><button disabled={pending} onClick={()=>void refresh()}>Проверить настройку</button></div>}
+   {statusError&&(missingFromList||detailed!==null)&&<p role="alert" className="notice error">{statusError}</p>}
+   {enabled&&!missingFromList&&<label className="check"><input type="checkbox" checked={detailed===true} ref={input=>{if(input)input.indeterminate=detailed===null;}} disabled={pending||detailed===null||!sub||!info.publicKey} aria-describedby={detailed===null?'push-privacy-unknown':undefined} onChange={e=>void changeDetails(e.target.checked)}/> Показывать название и дозу</label>}
+   {enabled&&!missingFromList&&detailed===null&&<div className="notice"><p id="push-privacy-unknown" role="status">Не удалось подтвердить настройку приватности.</p><button disabled={pending} onClick={()=>void refresh()}>Проверить настройку</button></div>}
    <p className="muted">Подробные уведомления показывают название и дозу на экране блокировки. Для коротких инструкций доступна кнопка «Принял», для длинных нужно открыть расписание. Без этой настройки текст остаётся нейтральным.</p>
    <p className="muted small">Доставка и отображение кнопки зависят от браузера, сети и настроек Android.</p>
    <p className="muted">Для установки открой меню Chrome и выбери «Установить приложение» или «Добавить на главный экран».</p>
