@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {FormIcon,Icon,formNames} from '../Icons.js';
 import {Loading} from '../Loading.js';
+import {ImportDrafts,type ImportResult} from './ImportDrafts.js';
 import {fmt,message,useQuery,useSessionApi,type Course,type Event,type Info,type Preview,type Revision,type Spec} from '../api.js';
 
 function blankSlot():Spec['slots'][number]{return {id:crypto.randomUUID(),time:'',dose:''};}
@@ -42,19 +43,24 @@ export function Courses({info}:{info:Info}){
  });
  const changed=Object.keys(defaults).some(key=>filters[key as keyof CourseFilters]!==defaults[key as keyof CourseFilters]);
  const [selected,setSelected]=useState<Course|null>(null),[adding,setAdding]=useState(false),[name,setName]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const [importing,setImporting]=useState(false),[importResult,setImportResult]=useState<ImportResult|null>(null);
+ const importButton=useRef<HTMLButtonElement>(null);
+ const closeImport=()=>{setImporting(false);requestAnimationFrame(()=>importButton.current?.focus());};
  async function create(e:FormEvent){
   e.preventDefault();setError('');setBusy(true);
   try {const c=await api<Course>('/courses','POST',{name,length:{kind:'days',count:1},slots:[blankSlot()]});setAdding(false);setName('');setSelected(c);courses.reload();}
   catch(err){setError(message(err));}finally{setBusy(false);}
  }
  return <>
-  <section className="title"><div><p className="kicker">Настройка</p><h1>Курсы</h1><p className="muted">Часы, даты и правила приёма.</p></div><button className="primary" onClick={()=>setAdding(!adding)}>{adding?'Отмена':'Новый курс'}</button></section>
+  <section className="title"><div><p className="kicker">Настройка</p><h1>Курсы</h1><p className="muted">Часы, даты и правила приёма.</p></div><div className="course-title-actions"><button ref={importButton} type="button" onClick={()=>{setImportResult(null);setImporting(true);}}>Загрузить назначения</button><button type="button" className="primary" onClick={()=>setAdding(!adding)}>{adding?'Отмена':'Новый курс'}</button></div></section>
+  {importing&&<ImportDrafts close={closeImport} saved={result=>{setImportResult(result);setFilters(defaults);courses.reload();closeImport();}}/>}
+  {importResult&&<p role="status" className="notice">Добавлено черновиков: {importResult.newDrafts}. Пропущено уже импортированных: {importResult.skipped}. Открой черновик, чтобы сверить расписание перед активацией.</p>}
   {courses.error&&<p role="alert" className="notice error">{courses.error}</p>}
   {courses.loading&&!courses.data&&<Loading/>}
   {adding&&<form className="panel stack" onSubmit={create}><label>Название курса<input value={name} onChange={e=>setName(e.target.value)} required maxLength={120}/></label>
    {error&&<p role="alert" className="notice error">{error}</p>}<button type="submit" disabled={busy}>Создать черновик</button></form>}
   {selected&&<Editor key={`${selected.id}:${selected.revision}`} course={selected} info={info} close={()=>setSelected(null)} saved={()=>{setSelected(null);courses.reload();}}/>}
-  {courses.data?.length===0&&<div className="panel empty"><h2>Пока нет курсов</h2><p>Добавь курс вручную или импортируй план через команду на сервере.</p></div>}
+  {courses.data?.length===0&&<div className="panel empty"><h2>Пока нет курсов</h2><p>Создай курс вручную или загрузи файл с назначениями.</p></div>}
   {count>0&&<details className="panel course-filters"><summary><span>Фильтры и сортировка</span><span className="filter-count" role="status">{visible.length} из {count}</span></summary>
    <div className="filter-controls">
     <FilterSelect<'status'> label="Статус" value={filters.status} options={{all:'Все статусы',...statusNames}} change={v=>setFilter('status',v)}/>

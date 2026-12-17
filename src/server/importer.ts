@@ -3,6 +3,7 @@ import { checkedSpec, ScheduleError, type Spec } from '../schedule.js';
 import type { Store } from './store.js';
 
 const clean = (s: string) => s.replace(/\*\*/g, '').trim();
+const doseLimit = 800; // Same limit as the schedule's dose fields.
 const baseName = (s: string) => s.replace(/\s+\d+(?:[,.]\d+)?\s+(?:мг|мкг|МЕ)$/iu, '');
 
 function section(raw: string, n: number) {
@@ -32,17 +33,19 @@ function cells(raw: string) {
 // Strict subset of GFM: optional edge delimiters and escaped pipes, exactly three columns.
 // A malformed row is an error, never a row dropped from a medication schedule.
 function table(raw: string, firstColumn: 'Время' | 'Препарат'): string[][] {
-  const lines = raw.split(/\r?\n/u).slice(1);
-  while (lines.length && !lines[0].trim()) lines.shift();
-  const header = cells(lines.shift() ?? '');
-  const separator = cells(lines.shift() ?? '');
+  const lines = raw.split(/\r?\n/u);
+  let i = 1;
+  while (i < lines.length && !lines[i].trim()) i++;
+  const header = cells(lines[i++] ?? '');
+  const separator = cells(lines[i++] ?? '');
   if (header.length !== 3 || header[0] !== firstColumn || header.some(c => !c)
       || separator.length !== 3 || separator.some(c => !/^:?-{1,}:?$/u.test(c))) {
     throw new ScheduleError('Нераспознанный заголовок или разделитель таблицы Markdown.');
   }
   let ended = false;
   const rows: string[][] = [];
-  for (const line of lines) {
+  for (; i < lines.length; i++) {
+    const line = lines[i];
     if (!line.trim()) {
       ended = true;
       continue;
@@ -74,6 +77,7 @@ const dayListHint = /(?<!\p{L})дни\s+\d+(?:\s*[-–—−]\s*\d+)?(?:\s*[,/]\
 // the same mandatory review as every Markdown draft (enforced by Store).
 const recurrenceHint = /(?<!\p{L})(?:еженедельно|раз\s+в\s+неделю|по\s+(?:понедельникам|вторникам|средам|четвергам|пятницам|субботам|воскресеньям)|каждые\s+\d+\s+(?:час|часа|часов|суток)|через\s+сутки)(?!\p{L})/iu;
 type DraftEntry = { source: string; spec: Spec };
+type Draft = { rows: number; entries: DraftEntry[] };
 const labelAndText = /^\*\*([^*]+?):\*\*[ \t]*(.*)$|^\*\*([^*]+?)\*\*[ \t]*:[ \t]*(.*)$/u;
 
 function warningItems(raw: string) {
@@ -148,7 +152,7 @@ function namedParagraphs(raw: string) {
   return paragraphs.map(p => ({ name: p.name, text: p.text.join('\n').trim() }));
 }
 
-export function parseDraft(raw: string): { rows: number; entries: DraftEntry[] } {
+export function parseDraft(raw: string): Draft {
   const slots = table(section(raw, 1), 'Время');
   const courses = table(section(raw, 2), 'Препарат');
   if (!slots.length || !courses.length) throw new ScheduleError('В Markdown не найдены обе таблицы.');
@@ -160,6 +164,8 @@ export function parseDraft(raw: string): { rows: number; entries: DraftEntry[] }
     if (!name || !dose || other.length || !/^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(time)) {
       throw new ScheduleError('Нераспознанная строка ежедневного графика.');
     }
+    // Bound the input before running schedule-pattern checks on this field.
+    if (dose.length > doseLimit) throw new ScheduleError(`Доза и указания в строке графика должны быть не длиннее ${doseLimit} символов.`);
     const list = groups.get(name) ?? [];
     if (dayIntervalHint.test(dose) || dayListHint.test(dose) || recurrenceHint.test(dose)) {
       manualRecreation.add(name);
@@ -250,7 +256,7 @@ export function parseDraft(raw: string): { rows: number; entries: DraftEntry[] }
     } else if (course === '3 месяца, по 21 дню в месяц') {
       if (label) throw new ScheduleError('Неоднозначный формат циклического курса: есть строки в ежедневном графике.');
       const texts = instructions.filter(p => p.name === normalizedName(name)).map(p => p.text);
-      const dose = texts.length === 1 && texts[0].length <= 800 ? texts[0] : '';
+      const dose = texts.length === 1 && texts[0].length <= doseLimit ? texts[0] : '';
       length = { kind: 'cycles', starts: ['', '', ''] };
       times = [{ id: 'slot-1', time: '', dose }];
       note.unshift('Отложенный курс: подтверди условия начала по исходному назначению и задай три даты начала циклов.');
@@ -281,21 +287,40 @@ export function parseDraft(raw: string): { rows: number; entries: DraftEntry[] }
   return { rows: slots.length, entries };
 }
 
+function existingDraftSources(store: Store) {
+  const rows = store.raw.prepare("SELECT source, json_extract(spec, '$.name') AS name FROM courses WHERE source GLOB 'md:*'")
+    .all() as { source: string; name: string | null }[];
+  const keys = new Set(rows.map(row => row.source));
+  // Recover a legacy alias only if the stored display name still matches its old hash.
+  // A manually renamed course must not claim another source's name.
+  for (const { source, name } of rows) {
+    if (name && source === sourceKey(name)) keys.add(sourceKey(normalizedName(name)));
+  }
+  return keys;
+}
+
+const isExistingDraft = (keys: Set<string>, { source, spec }: DraftEntry) => keys.has(source) || keys.has(sourceKey(spec.name));
+
+export function previewDrafts(store: Store, { rows, entries }: Draft) {
+  const keys = existingDraftSources(store);
+  return {
+    courses: entries.map(entry => ({
+      name: entry.spec.name,
+      existing: isExistingDraft(keys, entry),
+      requiresClarification: entry.spec.approvalRequired,
+    })),
+    dailyRows: rows,
+  };
+}
+
 export function saveDrafts(store: Store, entries: DraftEntry[]): number {
   return store.raw.transaction(() => {
-    const rows = store.raw.prepare("SELECT source, json_extract(spec, '$.name') AS name FROM courses WHERE source GLOB 'md:*'")
-      .all() as { source: string; name: string | null }[];
-    const keys = new Set(rows.map(row => row.source));
-    // Recover a legacy alias only if the stored display name still matches its old hash.
-    // A manually renamed course must not claim another source's name.
-    for (const { source, name } of rows) {
-      if (name && source === sourceKey(name)) keys.add(sourceKey(normalizedName(name)));
-    }
+    const keys = existingDraftSources(store);
     let added = 0;
-    for (const { source, spec } of entries) {
-      if (keys.has(source) || keys.has(sourceKey(spec.name))) continue;
-      store.create(spec, source);
-      keys.add(source);
+    for (const entry of entries) {
+      if (isExistingDraft(keys, entry)) continue;
+      store.create(entry.spec, entry.source);
+      keys.add(entry.source);
       added++;
     }
     return added;

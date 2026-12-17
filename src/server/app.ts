@@ -1,6 +1,7 @@
+import {isUtf8} from 'node:buffer';
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {resolve} from 'node:path';
-import Fastify,{type FastifyRequest} from 'fastify';
+import Fastify,{errorCodes,type FastifyRequest} from 'fastify';
 import fastifyStatic from '@fastify/static';
 import {z} from 'zod';
 import {date,localDate,ScheduleError} from '../schedule.js';
@@ -9,11 +10,24 @@ import {isGone,type Sender} from './queue.js';
 import {endpoint,pushSchema} from './push.js';
 import {pushDiagnostics} from './diagnostics.js';
 import {sessions} from './sessions.js';
+import {parseDraft,previewDrafts,saveDrafts} from './importer.js';
 
 type Options={origin:string;user:string;password:string;publicKey:string;send?:Sender;staticRoot?:string;now?:()=>number};
 const publicAssets=/^\/(?:index\.html|sw\.js|manifest\.webmanifest|(?:assets|icons)\/[^?#]+)?$/u;
 const loginData=z.strictObject({username:z.string().min(1).max(1024),password:z.string().min(1).max(8192),remember:z.boolean()});
 const revokeData=z.strictObject({operationId:z.uuidv4(),sessionTag:z.string().length(64).regex(/^[a-f0-9]+$/u)});
+const importData=z.strictObject({markdown:z.string()});
+const importBytes=64*1024;
+// JSON can represent one ASCII byte as a six-byte Unicode escape.
+const importRoute={bodyLimit:6*importBytes+1024};
+const invalidMarkdown=()=>new ScheduleError('Загрузи непустой Markdown в кодировке UTF-8.');
+function parseUpload(body:unknown){
+ const {markdown}=importData.parse(body);
+ if(Buffer.byteLength(markdown,'utf8')>importBytes)throw new errorCodes.FST_ERR_CTP_BODY_TOO_LARGE();
+ // In Unicode mode a matched surrogate is necessarily unpaired.
+ if(!markdown.trim()||/[\u0000\uFFFD\uD800-\uDFFF]/u.test(markdown))throw invalidMarkdown();
+ return parseDraft(markdown);
+}
 function deviceName(agent:string|undefined){
  if(!agent)return 'Устройство';
  if(agent.includes('Android'))return 'Android';
@@ -101,6 +115,21 @@ export function app(store:Store,o:Options){
  server.get('/api/day', async req=>store.dayCards(z.object({date}).parse(req.query).date,clock()));
  server.get('/api/courses',async()=>store.list(clock()));
  server.post('/api/courses',async(req,reply)=>reply.code(201).send(protectedWrite(req,()=>store.create(req.body))));
+ server.register(async upload=>{
+  // Only these routes need raw bytes before JSON decoding; keep other parsers unchanged.
+  upload.removeAllContentTypeParsers();
+  const parseJson=upload.getDefaultJsonParser('error','error');
+  upload.addContentTypeParser<Buffer>('application/json',{parseAs:'buffer'},(req,body,done)=>{
+   if(!isUtf8(body))return done(invalidMarkdown());
+   parseJson(req,body.toString('utf8'),done);
+  });
+  upload.post('/api/courses/import/preview',importRoute,async req=>previewDrafts(store,parseUpload(req.body)));
+  upload.post('/api/courses/import',importRoute,async req=>{
+   const {entries}=parseUpload(req.body);
+   const newDrafts=protectedWrite(req,()=>saveDrafts(store,entries));
+   return {newDrafts,skipped:entries.length-newDrafts};
+  });
+ });
  server.post('/api/courses/:id/preview',async req=>{
   const id=param(req.params), change=revision.parse(req.body);
   const preview=store.preview(id,change,clock());
