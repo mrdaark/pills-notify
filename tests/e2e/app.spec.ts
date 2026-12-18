@@ -14,8 +14,17 @@ async function iconPixels(page:import('@playwright/test').Page,src:string){
   const canvas=document.createElement('canvas'), size=image.naturalWidth;
   canvas.width=size;canvas.height=image.naturalHeight;
   const ctx=canvas.getContext('2d')!;ctx.drawImage(image,0,0);
-  const sample=(x:number,y:number)=>[...ctx.getImageData(x,y,1,1).data];
-  return {size,height:canvas.height,corner:sample(0,0),top:sample(size/2|0,Math.floor(size/32)),
+  const bytes=ctx.getImageData(0,0,size,canvas.height).data;
+  const sample=(x:number,y:number)=>[...bytes.slice((y*size+x)*4,(y*size+x)*4+4)];
+  let minAlpha=255, artRadius=0;
+  for(let y=0;y<canvas.height;y++)for(let x=0;x<size;x++){
+   const i=(y*size+x)*4;
+   minAlpha=Math.min(minAlpha,bytes[i+3]);
+   if(bytes[i+3]>=240&&Math.abs(bytes[i]-9)+Math.abs(bytes[i+1]-15)+Math.abs(bytes[i+2]-29)>65){
+    artRadius=Math.max(artRadius,Math.hypot((x+.5)/size-.5,(y+.5)/canvas.height-.5));
+   }
+  }
+  return {size,height:canvas.height,minAlpha,artRadius,corner:sample(0,0),top:sample(size/2|0,Math.floor(size/32)),
    bottom:sample(size/2|0,size-1-Math.floor(size/32)),left:sample(Math.floor(size/32),size/2|0),right:sample(size-1-Math.floor(size/32),size/2|0)};
  },src);
 }
@@ -228,20 +237,28 @@ test('serves the linked manifest, activates the real service worker and never pr
  const result=await cdp.send('Page.getAppManifest');
  expect(result.errors).toEqual([]);
  const manifest=JSON.parse(result.data!);
- expect(manifest).toMatchObject({name:'Таблеточки',id:'/',display:'standalone',theme_color:'#090f1d'});
- // Android Chromium chooses maskable before any for the WebAPK splash.
- // Do not reintroduce a padded candidate, even alongside the unpadded PNGs.
+ expect(manifest).toMatchObject({name:'Таблеточки',id:'/',display:'standalone',theme_color:'#090f1d',background_color:'#090f1d'});
  expect(manifest.icons.map(({purpose,sizes}:{purpose:string;sizes:string})=>({purpose,sizes}))).toEqual([
   {purpose:'any',sizes:'192x192'},{purpose:'any',sizes:'512x512'},
+  {purpose:'maskable',sizes:'192x192'},{purpose:'maskable',sizes:'512x512'},
  ]);
  for(const icon of manifest.icons){
   const response=await page.request.get(new URL(icon.src,address).href);
   expect(response.status()).toBe(200);
   expect(response.headers()['content-type']).toBe('image/png');
-  const {size,height,corner,top,bottom,left,right}=await iconPixels(page,icon.src);
+  const {size,height,minAlpha,artRadius,corner,top,bottom,left,right}=await iconPixels(page,icon.src);
   expect(icon.sizes).toBe(`${size}x${height}`);
-  expect(corner[3]).toBe(0);
-  for(const edge of [top,bottom,left,right])expect(edge[3]).toBeGreaterThan(240);
+  if(icon.purpose==='maskable'){
+   expect(minAlpha).toBe(255);
+   for(const pixel of [corner,top,bottom,left,right])expect(pixel).toEqual([9,15,29,255]);
+   // The logo fills most of the canvas while staying inside the circle
+   // guaranteed by the manifest spec. No separate padded foreground layer.
+   expect(artRadius).toBeGreaterThan(.37);
+   expect(artRadius).toBeLessThanOrEqual(.40);
+  }else{
+   expect(corner[3]).toBe(0);
+   for(const edge of [top,bottom,left,right])expect(edge[3]).toBeGreaterThan(240);
+  }
  }
  await page.getByRole('link',{name:'Уведомления',exact:true}).click();
  await expect(page.getByText('Сервер Web Push пока не настроен.')).toBeVisible();

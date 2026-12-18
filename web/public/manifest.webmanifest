@@ -3,7 +3,9 @@
   "description": "Личное расписание и отметки приёма", "start_url": "/", "scope": "/", "display": "standalone",
   "theme_color": "#090f1d", "background_color": "#090f1d",
   "icons": [
-    {"src":"/icons/tabletochki-192.png?v=2","type":"image/png","sizes":"192x192","purpose":"any"},
-    {"src":"/icons/tabletochki-512.png?v=2","type":"image/png","sizes":"512x512","purpose":"any"}
+    {"src":"/icons/tabletochki-192.png?v=3","type":"image/png","sizes":"192x192","purpose":"any"},
+    {"src":"/icons/tabletochki-512.png?v=3","type":"image/png","sizes":"512x512","purpose":"any"},
+    {"src":"/icons/tabletochki-maskable-192.png?v=3","type":"image/png","sizes":"192x192","purpose":"maskable"},
+    {"src":"/icons/tabletochki-maskable-512.png?v=3","type":"image/png","sizes":"512x512","purpose":"maskable"}
   ]
 }
